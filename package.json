@@ -1,5 +1,5 @@
 {
-  "name": "solana-sponsorship-sdk",
+  "name": "@zerodev/solana-sponsorship-sdk",
   "version": "0.0.1",
   "description": "A functional Solana sponsorship SDK",
   "type": "module",
@@ -31,9 +31,10 @@
     "blockchain",
     "sponsor",
     "sdk",
-    "typescript"
+    "typescript",
+    "zerodev"
   ],
-  "author": "",
+  "author": "ZeroDev",
   "license": "MIT",
   "devDependencies": {
     "@types/node": "^20.0.0",
