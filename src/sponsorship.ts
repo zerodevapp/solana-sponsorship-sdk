@@ -53,7 +53,9 @@ const sponsorshipRpcApi = new Proxy({} as RpcApi<SponsorshipApi>, {
     target,
     p,
     receiver
-  ): ((request: SponsorshipRequest) => RpcPlan<SponsorshipResponse>) | (() => RpcPlan<Address>) {
+  ):
+    | ((request: SponsorshipRequest) => RpcPlan<SponsorshipResponse>)
+    | (() => RpcPlan<Address>) {
     const methodName = p.toString();
     if (methodName === "requestSponsorship") {
       return (request) => ({
@@ -113,13 +115,15 @@ export function createSponsorshipRpc(config: SponsorshipConfig) {
 }
 
 // Set sponsor fee payer function
-export async function setTransactionMessageSponsorFeePayer<TMessage extends TransactionMessage>(
+export async function setTransactionMessageSponsorFeePayer<
+  TMessage extends TransactionMessage,
+>(
   rpc: ReturnType<typeof createSponsorshipRpc>,
   message: TMessage
 ): Promise<TMessage & ITransactionMessageWithFeePayer<string>> {
   // Get the fee payer address from the RPC
-  const feePayer  = await rpc.getFeePayer().send();
-  
+  const feePayer = await rpc.getFeePayer().send();
+
   // Return the message with the fee payer set
   return {
     ...message,
@@ -128,7 +132,9 @@ export async function setTransactionMessageSponsorFeePayer<TMessage extends Tran
 }
 
 // Set sponsor fee payer function with noop signer
-export async function setTransactionMessageSponsorFeePayerNoopSigner<TMessage extends TransactionMessage>(
+export async function setTransactionMessageSponsorFeePayerNoopSigner<
+  TMessage extends TransactionMessage,
+>(
   rpc: ReturnType<typeof createSponsorshipRpc>,
   message: TMessage
 ): Promise<TMessage & ITransactionMessageWithFeePayerSigner<string>> {
@@ -137,7 +143,7 @@ export async function setTransactionMessageSponsorFeePayerNoopSigner<TMessage ex
 
   // Create a noop signer with the fee payer address
   const feePayerSigner = createNoopSigner(address(feePayer));
-  
+
   // Return the message with the fee payer signer set
   return {
     ...message,
@@ -147,7 +153,7 @@ export async function setTransactionMessageSponsorFeePayerNoopSigner<TMessage ex
 }
 
 // Main sponsorship function
-export function sponsorTransaction(
+export async function sponsorTransaction(
   rpc: ReturnType<typeof createSponsorshipRpc>,
   message: Transaction
 ): Promise<Transaction> {
@@ -155,20 +161,16 @@ export function sponsorTransaction(
   const encodedMessage = getBase64EncodedWireTransaction(message);
 
   // Send sponsorship request
-  return rpc
+  const response = await rpc
     .requestSponsorship([{ message: encodedMessage }])
-    .send()
-    .then((response) => {
-      const signature = getBase64Encoder().encode(response.signature);
+    .send();
+  const signature = getBase64Encoder().encode(response.signature);
 
-      return {
-        ...message,
-        signatures: Object.freeze(
-          {
-            ...message.signatures,
-            [address(response.feePayer)]: signature,
-          }
-        ),
-      };
-    });
+  return {
+    ...message,
+    signatures: Object.freeze({
+      ...message.signatures,
+      [address(response.feePayer)]: signature,
+    }),
+  };
 }
