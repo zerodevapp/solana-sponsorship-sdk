@@ -2,14 +2,14 @@
 
 A TypeScript SDK for handling Solana transaction sponsorship, built with Bun.
 
-## Features
+<!-- ## Features
 
 - 🚀 Modern, functional API design
 - 📦 Tree-shakeable exports
 - 💪 Full TypeScript support
 - ⚡ Built with Bun
 - 🔒 Secure transaction handling
-- 🎯 Zero-dependency core
+- 🎯 Zero-dependency core -->
 
 ## Installation
 
