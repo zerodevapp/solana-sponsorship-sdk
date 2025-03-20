@@ -19,16 +19,14 @@ import {
 
 // Sponsorship types
 export type SponsorshipRequest = [
-  {
-    message: Base64EncodedWireTransaction;
-  },
+  message: Base64EncodedWireTransaction
 ];
 
 export type SponsorshipResponse = {
   signature: string;
+  feePayer: string;
   fee: number;
   message: Base64EncodedWireTransaction;
-  feePayer: string;
 };
 
 export type GetFeePayerResponse = {
@@ -60,8 +58,7 @@ const sponsorshipRpcApi = new Proxy({} as RpcApi<SponsorshipApi>, {
     if (methodName === "requestSponsorship") {
       return (request) => ({
         execute: async ({
-          signal,
-          transport,
+          signal, transport,
         }: {
           signal?: AbortSignal;
           transport: RpcTransport;
@@ -162,7 +159,7 @@ export async function sponsorTransaction(
 
   // Send sponsorship request
   const response = await rpc
-    .requestSponsorship([{ message: encodedMessage }])
+    .requestSponsorship([encodedMessage])
     .send();
   const signature = getBase64Encoder().encode(response.signature);
 

@@ -22,7 +22,7 @@ import { sponsorTransaction, createSponsorshipRpc } from "../src/sponsorship";
 async function main() {
   // Create RPC clients
   const sponsorshipRpc = createSponsorshipRpc({
-    endpoint: "http://127.0.0.1:8080", // Keep local sponsorship server
+    endpoint: "http://127.0.0.1:8080/devnet", // Keep local sponsorship server
   });
   
   const solanaRpc = createSolanaRpc(devnet("https://api.devnet.solana.com"));
@@ -56,7 +56,7 @@ async function main() {
 
   try {
     // Create and sponsor the transaction message
-    const sponsoredMessage = await pipe(
+    const sponsoredMessage = pipe(
       // Create a base transaction message
       createTransactionMessage({ version: "legacy" }),
       (message) =>
@@ -88,6 +88,7 @@ async function main() {
     const sendTransaction = sendTransactionWithoutConfirmingFactory({
       rpc: solanaRpc,
     });
+    console.log("Sending transaction...", sendTransaction);
     await sendTransaction(sponsoredTransaction as FullySignedTransaction, {
       commitment: "confirmed",
     });
