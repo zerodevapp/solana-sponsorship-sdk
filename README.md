@@ -41,8 +41,10 @@ import { sponsorTransaction, createSponsorshipRpc } from "@zerodev/solana-sponso
 
 async function main() {
   // Create RPC clients
+  // Production (via gateway): https://meta.zerodev.app/v3/<projectId>/solana/devnet
+  // Local development (direct): http://127.0.0.1:8080/devnet
   const sponsorshipRpc = createSponsorshipRpc({
-    endpoint: "https://rpc.solana-devnet.zerodev.app", // Your sponsorship server
+    endpoint: "http://127.0.0.1:8080/devnet",
   });
   const solanaRpc = createSolanaRpc(devnet("https://api.devnet.solana.com"));
 
