@@ -9,7 +9,7 @@ import {
   address,
   getBase64EncodedWireTransaction,
   Transaction,
-  getBase64Encoder,
+  getBase58Encoder,
   type TransactionMessage,
   type ITransactionMessageWithFeePayer,
   createNoopSigner,
@@ -161,7 +161,7 @@ export async function sponsorTransaction(
   const response = await rpc
     .requestSponsorship([encodedMessage])
     .send();
-  const signature = getBase64Encoder().encode(response.signature);
+  const signature = getBase58Encoder().encode(response.signature);
 
   return {
     ...message,

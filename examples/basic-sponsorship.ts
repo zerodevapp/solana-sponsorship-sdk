@@ -8,6 +8,8 @@ import {
   createSolanaRpc,
   devnet,
   generateKeyPairSigner,
+  createKeyPairSignerFromBytes,
+  getBase58Encoder,
   partiallySignTransactionMessageWithSigners,
   appendTransactionMessageInstructions,
   setTransactionMessageFeePayerSigner,
@@ -18,13 +20,24 @@ import {
 } from "@solana/kit";
 import { getTransferSolInstruction } from "@solana-program/system";
 import { sponsorTransaction, createSponsorshipRpc } from "../src/sponsorship";
+import { readFileSync } from "fs";
 
 async function main() {
+  // Load sender keypair from PRIVATE_KEY env var (path to JSON keyfile)
+  const keyPath = process.env.PRIVATE_KEY;
+  if (!keyPath) {
+    throw new Error("PRIVATE_KEY env var must be set to the path of a Solana keypair JSON file");
+  }
+  const keyBytes = new Uint8Array(JSON.parse(readFileSync(keyPath, "utf-8")));
+  const fromKeypair = await createKeyPairSignerFromBytes(keyBytes);
+
   // Create RPC clients
+  // Production (via gateway): https://meta.zerodev.app/v3/<projectId>/solana/devnet
+  // Local development (direct): http://127.0.0.1:8080/devnet
   const sponsorshipRpc = createSponsorshipRpc({
-    endpoint: "http://127.0.0.1:8080/devnet", // Keep local sponsorship server
+    endpoint: "http://127.0.0.1:8080/devnet",
   });
-  
+
   const solanaRpc = createSolanaRpc(devnet("https://api.devnet.solana.com"));
 
   // Get a recent blockhash for the transaction
@@ -32,14 +45,11 @@ async function main() {
     value: { blockhash: recentBlockhash, lastValidBlockHeight },
   } = await solanaRpc.getLatestBlockhash({ commitment: "finalized" }).send();
 
-  // Generate random keypairs for testing
-  const fromKeypair = await generateKeyPairSigner();
+  // Random recipient
   const toKeypair = await generateKeyPairSigner();
-
-  const fromAddress = fromKeypair.address;
   const toAddress = toKeypair.address;
 
-  console.log("From address:", fromAddress);
+  console.log("From address:", fromKeypair.address);
   console.log("To address:", toAddress);
 
   const amount = lamports(0n);
@@ -88,7 +98,7 @@ async function main() {
     const sendTransaction = sendTransactionWithoutConfirmingFactory({
       rpc: solanaRpc,
     });
-    console.log("Sending transaction...", sendTransaction);
+    console.log("Sending transaction...");
     await sendTransaction(sponsoredTransaction as FullySignedTransaction, {
       commitment: "confirmed",
     });
