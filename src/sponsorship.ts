@@ -1,7 +1,6 @@
 import {
   createRpc,
   createRpcMessage,
-  createDefaultRpcTransport,
   type RpcApi,
   type RpcTransport,
   type RpcPlan,
@@ -33,11 +32,37 @@ export type GetFeePayerResponse = {
   feePayer: Address;
 };
 
+export type RpcError = {
+  code: number;
+  message: string;
+  data?: unknown;
+};
+
 export type RpcResponse<T> = {
   jsonrpc: "2.0";
   id: string;
-  result: T;
+  result?: T;
+  error?: RpcError;
 };
+
+export class SponsorshipError extends Error {
+  code: number;
+  data?: unknown;
+
+  constructor(rpcError: RpcError) {
+    super(rpcError.message);
+    this.name = "SponsorshipError";
+    this.code = rpcError.code;
+    this.data = rpcError.data;
+  }
+}
+
+function unwrapRpcResponse<T>(response: RpcResponse<T>): T {
+  if (response.error) {
+    throw new SponsorshipError(response.error);
+  }
+  return response.result as T;
+}
 
 // Sponsorship API
 export interface SponsorshipApi {
@@ -70,7 +95,7 @@ const sponsorshipRpcApi = new Proxy({} as RpcApi<SponsorshipApi>, {
             }),
             signal,
           })) as RpcResponse<SponsorshipResponse>;
-          return response.result;
+          return unwrapRpcResponse(response);
         },
       });
     }
@@ -90,7 +115,7 @@ const sponsorshipRpcApi = new Proxy({} as RpcApi<SponsorshipApi>, {
             }),
             signal,
           })) as RpcResponse<GetFeePayerResponse>;
-          return address(response.result.feePayer);
+          return address(unwrapRpcResponse(response).feePayer);
         },
       });
     }
@@ -103,11 +128,26 @@ export interface SponsorshipConfig {
   endpoint: string;
 }
 
+// Custom transport that reads JSON-RPC error bodies on non-200 responses.
+// @solana/kit's default transport throws on non-200 before reading the body,
+// which loses the JSON-RPC error details (simulation logs, error codes, etc.).
+function createSponsorshipTransport(url: string): RpcTransport {
+  return async <TResponse>({ payload, signal }: Parameters<RpcTransport>[0]): Promise<TResponse> => {
+    const response = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+      signal,
+    });
+    return await response.json() as TResponse;
+  };
+}
+
 // RPC client creation
 export function createSponsorshipRpc(config: SponsorshipConfig) {
   return createRpc({
     api: sponsorshipRpcApi,
-    transport: createDefaultRpcTransport({ url: config.endpoint }),
+    transport: createSponsorshipTransport(config.endpoint),
   });
 }
 

@@ -14,8 +14,6 @@ import {
   appendTransactionMessageInstructions,
   setTransactionMessageFeePayerSigner,
   createNoopSigner,
-  sendTransactionWithoutConfirmingFactory,
-  FullySignedTransaction,
   getBase58Decoder,
 } from "@solana/kit";
 import { getTransferSolInstruction } from "@solana-program/system";
@@ -31,11 +29,17 @@ async function main() {
   const keyBytes = new Uint8Array(JSON.parse(readFileSync(keyPath, "utf-8")));
   const fromKeypair = await createKeyPairSignerFromBytes(keyBytes);
 
+  const projectId = process.env.PROJECT_ID;
+  if (!projectId) {
+    throw new Error("PROJECT_ID env var must be set to a ZeroDev project ID");
+  }
+
   // Create RPC clients
   // Production (via gateway): https://meta.zerodev.app/v3/<projectId>/solana/devnet
   // Local development (direct): http://127.0.0.1:8080/devnet
   const sponsorshipRpc = createSponsorshipRpc({
-    endpoint: "http://127.0.0.1:8080/devnet",
+    // endpoint: "http://127.0.0.1:8080/devnet",
+    endpoint: `http://127.0.0.1:3000/api/v3/${projectId}/solana/devnet`,
   });
 
   const solanaRpc = createSolanaRpc(devnet("https://api.devnet.solana.com"));
@@ -52,7 +56,7 @@ async function main() {
   console.log("From address:", fromKeypair.address);
   console.log("To address:", toAddress);
 
-  const amount = lamports(0n);
+  const amount = lamports(5n);
 
   // Create transfer instruction using @solana-program/system
   const transferInstruction = getTransferSolInstruction({
@@ -93,23 +97,17 @@ async function main() {
 
     const sponsoredTransaction = await sponsorTransaction(sponsorshipRpc, signedMessage);
 
-    console.log("Transaction sponsored successfully!");
-
-    const sendTransaction = sendTransactionWithoutConfirmingFactory({
-      rpc: solanaRpc,
-    });
-    console.log("Sending transaction...");
-    await sendTransaction(sponsoredTransaction as FullySignedTransaction, {
-      commitment: "confirmed",
-    });
+    console.log("Transaction sponsored and broadcast by server!");
     console.log(
       "Transaction hash:",
       `https://explorer.solana.com/tx/${getBase58Decoder().decode(
         sponsoredTransaction.signatures[address(feePayer)] as Uint8Array
       )}?cluster=devnet`
     );
-  } catch (error) {
-    console.error("Failed to sponsor transaction:", error);
+  } catch (error: any) {
+    console.error("Failed to sponsor transaction:", error.message);
+    if (error.code) console.error("Error code:", error.code);
+    if (error.data) console.error("Details:", JSON.stringify(error.data, null, 2));
   }
 }
 
