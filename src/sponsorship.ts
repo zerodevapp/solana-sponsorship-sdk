@@ -32,6 +32,10 @@ export type GetFeePayerResponse = {
   feePayer: Address;
 };
 
+export type EstimateCostResponse = {
+  totalCost: number; // lamports
+};
+
 export type RpcError = {
   code: number;
   message: string;
@@ -68,6 +72,7 @@ function unwrapRpcResponse<T>(response: RpcResponse<T>): T {
 export interface SponsorshipApi {
   requestSponsorship(request: SponsorshipRequest): SponsorshipResponse;
   getFeePayer(): Address;
+  estimateSponsorCost(request: SponsorshipRequest): EstimateCostResponse;
 }
 
 // RPC API implementation
@@ -78,7 +83,8 @@ const sponsorshipRpcApi = new Proxy({} as RpcApi<SponsorshipApi>, {
     receiver
   ):
     | ((request: SponsorshipRequest) => RpcPlan<SponsorshipResponse>)
-    | (() => RpcPlan<Address>) {
+    | (() => RpcPlan<Address>)
+    | ((request: SponsorshipRequest) => RpcPlan<EstimateCostResponse>) {
     const methodName = p.toString();
     if (methodName === "requestSponsorship") {
       return (request) => ({
@@ -116,6 +122,26 @@ const sponsorshipRpcApi = new Proxy({} as RpcApi<SponsorshipApi>, {
             signal,
           })) as RpcResponse<GetFeePayerResponse>;
           return address(unwrapRpcResponse(response).feePayer);
+        },
+      });
+    }
+    if (methodName === "estimateSponsorCost") {
+      return (request: SponsorshipRequest) => ({
+        execute: async ({
+          signal,
+          transport,
+        }: {
+          signal?: AbortSignal;
+          transport: RpcTransport;
+        }) => {
+          const response = (await transport({
+            payload: createRpcMessage({
+              methodName: "zd_estimateSponsorCost",
+              params: request,
+            }),
+            signal,
+          })) as RpcResponse<EstimateCostResponse>;
+          return unwrapRpcResponse(response);
         },
       });
     }
@@ -187,6 +213,15 @@ export async function setTransactionMessageSponsorFeePayerNoopSigner<
     feePayer: feePayerSigner.address,
     feePayerSigner,
   } as unknown as TMessage & ITransactionMessageWithFeePayerSigner<string>;
+}
+
+// Estimate sponsor cost function
+export async function estimateSponsorCost(
+  rpc: ReturnType<typeof createSponsorshipRpc>,
+  message: Transaction
+): Promise<EstimateCostResponse> {
+  const encodedMessage = getBase64EncodedWireTransaction(message);
+  return rpc.estimateSponsorCost([encodedMessage]).send();
 }
 
 // Main sponsorship function

@@ -9,7 +9,6 @@ import {
   devnet,
   generateKeyPairSigner,
   createKeyPairSignerFromBytes,
-  getBase58Encoder,
   partiallySignTransactionMessageWithSigners,
   appendTransactionMessageInstructions,
   setTransactionMessageFeePayerSigner,
@@ -19,6 +18,42 @@ import {
 import { getTransferSolInstruction } from "@solana-program/system";
 import { sponsorTransaction, createSponsorshipRpc } from "../src/sponsorship";
 import { readFileSync } from "fs";
+
+const SOLANA_DEVNET_RPC_URL = "https://api.devnet.solana.com";
+
+async function waitForConfirmation(
+  signature: string,
+  timeoutMs = 30_000,
+  pollIntervalMs = 1_000
+): Promise<void> {
+  const start = Date.now();
+
+  while (Date.now() - start < timeoutMs) {
+    const response = await fetch(SOLANA_DEVNET_RPC_URL, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: "1",
+        method: "getSignatureStatuses",
+        params: [[signature], { searchTransactionHistory: true }],
+      }),
+    });
+
+    const json = (await response.json()) as {
+      result?: { value?: Array<{ confirmationStatus?: string | null } | null> };
+    };
+    const status = json.result?.value?.[0];
+    const confirmationStatus = status?.confirmationStatus;
+    if (confirmationStatus === "confirmed" || confirmationStatus === "finalized") {
+      return;
+    }
+
+    await new Promise((resolve) => setTimeout(resolve, pollIntervalMs));
+  }
+
+  throw new Error(`Timed out waiting for confirmation for signature ${signature}`);
+}
 
 async function main() {
   // Load sender keypair from PRIVATE_KEY env var (path to JSON keyfile)
@@ -39,10 +74,11 @@ async function main() {
   // Local development (direct): http://127.0.0.1:8080/devnet
   const sponsorshipRpc = createSponsorshipRpc({
     // endpoint: "http://127.0.0.1:8080/devnet",
-    endpoint: `http://127.0.0.1:3000/api/v3/${projectId}/solana/devnet`,
+    endpoint: "https://solana-sponsor-server-staging.onrender.com/devnet",
+    // endpoint: `http://127.0.0.1:3000/api/v3/${projectId}/solana/devnet`,
   });
 
-  const solanaRpc = createSolanaRpc(devnet("https://api.devnet.solana.com"));
+  const solanaRpc = createSolanaRpc(devnet(SOLANA_DEVNET_RPC_URL));
 
   // Get a recent blockhash for the transaction
   const {
@@ -56,7 +92,7 @@ async function main() {
   console.log("From address:", fromKeypair.address);
   console.log("To address:", toAddress);
 
-  const amount = lamports(5n);
+  const amount = lamports(1_000_000n);
 
   // Create transfer instruction using @solana-program/system
   const transferInstruction = getTransferSolInstruction({
@@ -97,12 +133,15 @@ async function main() {
 
     const sponsoredTransaction = await sponsorTransaction(sponsorshipRpc, signedMessage);
 
+    const sponsorSignature = getBase58Decoder().decode(
+      sponsoredTransaction.signatures[address(feePayer)] as Uint8Array
+    );
+    await waitForConfirmation(sponsorSignature);
+
     console.log("Transaction sponsored and broadcast by server!");
     console.log(
       "Transaction hash:",
-      `https://explorer.solana.com/tx/${getBase58Decoder().decode(
-        sponsoredTransaction.signatures[address(feePayer)] as Uint8Array
-      )}?cluster=devnet`
+      `https://explorer.solana.com/tx/${sponsorSignature}?cluster=devnet`
     );
   } catch (error: any) {
     console.error("Failed to sponsor transaction:", error.message);

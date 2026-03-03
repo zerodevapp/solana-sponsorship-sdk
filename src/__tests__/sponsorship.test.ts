@@ -1,10 +1,12 @@
 import { describe, it, expect, beforeEach, afterEach, mock } from "bun:test";
 import {
   createSponsorshipRpc,
+  estimateSponsorCost,
   sponsorTransaction,
   setTransactionMessageSponsorFeePayer,
   setTransactionMessageSponsorFeePayerNoopSigner,
   type SponsorshipResponse,
+  type EstimateCostResponse,
 } from "../sponsorship";
 import {
   address,
@@ -131,11 +133,12 @@ describe("solana-sponsorship-sdk", () => {
   // createSponsorshipRpc
   // =========================================================================
   describe("createSponsorshipRpc", () => {
-    it("returns an RPC client with getFeePayer and requestSponsorship methods", () => {
+    it("returns an RPC client with getFeePayer, requestSponsorship, and estimateSponsorCost methods", () => {
       const rpc = createSponsorshipRpc({ endpoint: TEST_ENDPOINT });
       expect(rpc).toBeDefined();
       expect(typeof rpc.getFeePayer).toBe("function");
       expect(typeof rpc.requestSponsorship).toBe("function");
+      expect(typeof rpc.estimateSponsorCost).toBe("function");
     });
 
     it("getFeePayer returns a pending request with send()", () => {
@@ -148,6 +151,14 @@ describe("solana-sponsorship-sdk", () => {
       const rpc = createSponsorshipRpc({ endpoint: TEST_ENDPOINT });
       const pending = rpc.requestSponsorship([
         "dGVzdA==" as any, // "test" in base64
+      ]);
+      expect(typeof pending.send).toBe("function");
+    });
+
+    it("estimateSponsorCost returns a pending request with send()", () => {
+      const rpc = createSponsorshipRpc({ endpoint: TEST_ENDPOINT });
+      const pending = rpc.estimateSponsorCost([
+        "dGVzdA==" as any,
       ]);
       expect(typeof pending.send).toBe("function");
     });
@@ -477,6 +488,104 @@ describe("solana-sponsorship-sdk", () => {
       expect((message as any).feePayer).toBeUndefined();
       expect((message as any).feePayerSigner).toBeUndefined();
       expect(result).not.toBe(message);
+    });
+  });
+
+  // =========================================================================
+  // RPC Protocol: estimateSponsorCost
+  // =========================================================================
+  describe("estimateSponsorCost (via RPC)", () => {
+    it("sends zd_estimateSponsorCost with the encoded transaction", async () => {
+      const mockResponse: EstimateCostResponse = { totalCost: 5000 };
+
+      const fetchMock = mockFetchForRpc({
+        zd_estimateSponsorCost: mockResponse,
+      });
+
+      const rpc = createSponsorshipRpc({ endpoint: TEST_ENDPOINT });
+      const result = await rpc
+        .estimateSponsorCost(["dGVzdEJhc2U2NA==" as any])
+        .send();
+
+      expect(result).toEqual(mockResponse);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      const callArgs = fetchMock.mock.calls[0] as [RequestInfo | URL, RequestInit];
+      const body = JSON.parse(callArgs[1].body as string);
+      expect(body.method).toBe("zd_estimateSponsorCost");
+      expect(body.params).toEqual(["dGVzdEJhc2U2NA=="]);
+      expect(body.jsonrpc).toBe("2.0");
+    });
+
+    it("returns the totalCost field", async () => {
+      mockFetchForRpc({
+        zd_estimateSponsorCost: { totalCost: 2_044_280 },
+      });
+
+      const rpc = createSponsorshipRpc({ endpoint: TEST_ENDPOINT });
+      const result = await rpc.estimateSponsorCost(["tx" as any]).send();
+
+      expect(result.totalCost).toBe(2_044_280);
+    });
+  });
+
+  // =========================================================================
+  // estimateSponsorCost (function)
+  // =========================================================================
+  describe("estimateSponsorCost", () => {
+    it("encodes the transaction and calls the server", async () => {
+      const { tx } = await createTestTransaction();
+      const encodedTx = getBase64EncodedWireTransaction(tx);
+
+      const fetchMock = mockFetchForRpc({
+        zd_estimateSponsorCost: { totalCost: 5000 },
+      });
+
+      const rpc = createSponsorshipRpc({ endpoint: TEST_ENDPOINT });
+      const result = await estimateSponsorCost(rpc, tx);
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      const callArgs = fetchMock.mock.calls[0] as [RequestInfo | URL, RequestInit];
+      const body = JSON.parse(callArgs[1].body as string);
+      expect(body.method).toBe("zd_estimateSponsorCost");
+      expect(body.params).toEqual([encodedTx]);
+    });
+
+    it("returns the EstimateCostResponse with totalCost", async () => {
+      const { tx } = await createTestTransaction();
+
+      mockFetchForRpc({
+        zd_estimateSponsorCost: { totalCost: 2_044_280 },
+      });
+
+      const rpc = createSponsorshipRpc({ endpoint: TEST_ENDPOINT });
+      const result = await estimateSponsorCost(rpc, tx);
+
+      expect(result.totalCost).toBe(2_044_280);
+    });
+
+    it("throws SponsorshipError when server returns an error", async () => {
+      const { tx } = await createTestTransaction();
+
+      globalThis.fetch = mock(async (_input: RequestInfo | URL, init?: RequestInit) => {
+        const body = JSON.parse((init?.body as string) || "{}");
+        return new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: body.id,
+            error: {
+              code: -32002,
+              message: "Transaction simulation failed",
+            },
+          })
+        );
+      }) as typeof fetch;
+
+      const rpc = createSponsorshipRpc({ endpoint: TEST_ENDPOINT });
+      await expect(estimateSponsorCost(rpc, tx)).rejects.toThrow(
+        "Transaction simulation failed"
+      );
     });
   });
 
