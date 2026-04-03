@@ -8,7 +8,6 @@ import {
   address,
   getBase64EncodedWireTransaction,
   Transaction,
-  getBase58Encoder,
   type TransactionMessage,
   type ITransactionMessageWithFeePayer,
   createNoopSigner,
@@ -42,7 +41,7 @@ export type RpcResponse<T> = {
   jsonrpc: "2.0";
   id: string;
   result?: T;
-  error?: RpcError;
+  error?: RpcError | string;
 };
 
 export class SponsorshipError extends Error {
@@ -59,7 +58,11 @@ export class SponsorshipError extends Error {
 
 function unwrapRpcResponse<T>(response: RpcResponse<T>): T {
   if (response.error) {
-    throw new SponsorshipError(response.error);
+    // Handle both JSON-RPC error objects and plain string errors (e.g. from gateway)
+    const rpcError: RpcError = typeof response.error === 'string'
+      ? { code: -1, message: response.error }
+      : response.error;
+    throw new SponsorshipError(rpcError);
   }
   return response.result as T;
 }
@@ -193,21 +196,7 @@ export async function setTransactionMessageSponsorFeePayerNoopSigner<
 export async function sponsorTransaction(
   rpc: ReturnType<typeof createSponsorshipRpc>,
   message: Transaction
-): Promise<Transaction> {
-  // Encode the message to base64
+): Promise<SponsorshipResponse> {
   const encodedMessage = getBase64EncodedWireTransaction(message);
-
-  // Send sponsorship request
-  const response = await rpc
-    .requestSponsorship([encodedMessage])
-    .send();
-  const signature = getBase58Encoder().encode(response.signature);
-
-  return {
-    ...message,
-    signatures: Object.freeze({
-      ...message.signatures,
-      [address(response.feePayer)]: signature,
-    }),
-  };
+  return rpc.requestSponsorship([encodedMessage]).send();
 }
