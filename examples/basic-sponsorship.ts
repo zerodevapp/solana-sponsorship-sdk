@@ -9,12 +9,10 @@ import {
   devnet,
   generateKeyPairSigner,
   createKeyPairSignerFromBytes,
-  getBase58Encoder,
   partiallySignTransactionMessageWithSigners,
   appendTransactionMessageInstructions,
   setTransactionMessageFeePayerSigner,
   createNoopSigner,
-  getBase58Decoder,
 } from "@solana/kit";
 import { getTransferSolInstruction } from "@solana-program/system";
 import { sponsorTransaction, createSponsorshipRpc } from "../src/sponsorship";
@@ -95,14 +93,12 @@ async function main() {
     const signedMessage =
       await partiallySignTransactionMessageWithSigners(sponsoredMessage);
 
-    const sponsoredTransaction = await sponsorTransaction(sponsorshipRpc, signedMessage);
+    const response = await sponsorTransaction(sponsorshipRpc, signedMessage);
 
     console.log("Transaction sponsored and broadcast by server!");
     console.log(
       "Transaction hash:",
-      `https://explorer.solana.com/tx/${getBase58Decoder().decode(
-        sponsoredTransaction.signatures[address(feePayer)] as Uint8Array
-      )}?cluster=devnet`
+      `https://explorer.solana.com/tx/${response.signature}?cluster=devnet`
     );
   } catch (error: any) {
     console.error("Failed to sponsor transaction:", error.message);

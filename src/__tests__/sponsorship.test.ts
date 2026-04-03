@@ -4,6 +4,7 @@ import {
   sponsorTransaction,
   setTransactionMessageSponsorFeePayer,
   setTransactionMessageSponsorFeePayerNoopSigner,
+  SponsorshipError,
   type SponsorshipResponse,
 } from "../sponsorship";
 import {
@@ -249,7 +250,7 @@ describe("solana-sponsorship-sdk", () => {
   // sponsorTransaction
   // =========================================================================
   describe("sponsorTransaction", () => {
-    it("encodes the transaction, calls the server, and merges the sponsor signature", async () => {
+    it("encodes the transaction, calls the server, and returns the SponsorshipResponse", async () => {
       const { tx, feePayerAddress } = await createTestTransaction();
       const encodedTx = getBase64EncodedWireTransaction(tx);
 
@@ -273,51 +274,11 @@ describe("solana-sponsorship-sdk", () => {
       const body = JSON.parse(callArgs[1].body as string);
       expect(body.params).toEqual([encodedTx]);
 
-      // The sponsor's signature should be present in the result
-      expect(result.signatures[feePayerAddress]).toBeDefined();
-      expect(result.signatures[feePayerAddress]).not.toBeNull();
-    });
-
-    it("sponsor signature is a Uint8Array of correct length", async () => {
-      const { tx, feePayerAddress } = await createTestTransaction();
-
-      mockFetchForRpc({
-        zd_sponsorSolanaTransaction: {
-          signature: MOCK_SIGNATURE_BASE58,
-          feePayer: feePayerAddress,
-          fee: 5000,
-          message: getBase64EncodedWireTransaction(tx),
-        },
-      });
-
-      const rpc = createSponsorshipRpc({ endpoint: TEST_ENDPOINT });
-      const result = await sponsorTransaction(rpc, tx);
-
-      const sig = result.signatures[feePayerAddress];
-      expect(sig).toBeInstanceOf(Uint8Array);
-      expect((sig as Uint8Array).length).toBe(64);
-    });
-
-    it("preserves existing signatures from the original transaction", async () => {
-      const { tx, feePayerAddress } = await createTestTransaction();
-      const existingSignerAddresses = Object.keys(tx.signatures);
-
-      mockFetchForRpc({
-        zd_sponsorSolanaTransaction: {
-          signature: MOCK_SIGNATURE_BASE58,
-          feePayer: feePayerAddress,
-          fee: 5000,
-          message: getBase64EncodedWireTransaction(tx),
-        },
-      });
-
-      const rpc = createSponsorshipRpc({ endpoint: TEST_ENDPOINT });
-      const result = await sponsorTransaction(rpc, tx);
-
-      // All original signer addresses should still exist in the result
-      for (const addr of existingSignerAddresses) {
-        expect(addr in result.signatures).toBe(true);
-      }
+      // Result should be a SponsorshipResponse
+      expect(result.signature).toBe(MOCK_SIGNATURE_BASE58);
+      expect(result.feePayer).toBe(feePayerAddress);
+      expect(result.fee).toBe(5000);
+      expect(result.message).toBe(encodedTx);
     });
 
     it("does not mutate the original transaction object", async () => {
@@ -334,32 +295,10 @@ describe("solana-sponsorship-sdk", () => {
       });
 
       const rpc = createSponsorshipRpc({ endpoint: TEST_ENDPOINT });
-      const result = await sponsorTransaction(rpc, tx);
-
-      // Result should be a different object reference
-      expect(result).not.toBe(tx);
-      expect(result.signatures).not.toBe(tx.signatures);
+      await sponsorTransaction(rpc, tx);
 
       // Original should be unchanged
       expect(Object.keys(tx.signatures)).toEqual(originalSignatureKeys);
-    });
-
-    it("returns frozen signatures (immutable)", async () => {
-      const { tx, feePayerAddress } = await createTestTransaction();
-
-      mockFetchForRpc({
-        zd_sponsorSolanaTransaction: {
-          signature: MOCK_SIGNATURE_BASE58,
-          feePayer: feePayerAddress,
-          fee: 5000,
-          message: getBase64EncodedWireTransaction(tx),
-        },
-      });
-
-      const rpc = createSponsorshipRpc({ endpoint: TEST_ENDPOINT });
-      const result = await sponsorTransaction(rpc, tx);
-
-      expect(Object.isFrozen(result.signatures)).toBe(true);
     });
   });
 
@@ -484,7 +423,7 @@ describe("solana-sponsorship-sdk", () => {
   // Error handling
   // =========================================================================
   describe("error handling", () => {
-    it("throws when server returns a JSON-RPC error response", async () => {
+    it("throws SponsorshipError when server returns a JSON-RPC error object", async () => {
       globalThis.fetch = mock(async () => {
         return new Response(
           JSON.stringify({
@@ -497,9 +436,40 @@ describe("solana-sponsorship-sdk", () => {
 
       const rpc = createSponsorshipRpc({ endpoint: TEST_ENDPOINT });
 
-      // The proxy accesses response.result which will be undefined,
-      // causing a TypeError when accessing .feePayer on undefined
-      await expect(rpc.getFeePayer().send()).rejects.toThrow();
+      try {
+        await rpc.getFeePayer().send();
+        throw new Error("Expected getFeePayer to throw");
+      } catch (error) {
+        expect(error).toBeInstanceOf(SponsorshipError);
+        expect((error as SponsorshipError).code).toBe(-32603);
+        expect((error as SponsorshipError).message).toBe("Internal error");
+      }
+    });
+
+    it("normalizes plain string JSON-RPC errors into SponsorshipError", async () => {
+      const { tx } = await createTestTransaction();
+
+      globalThis.fetch = mock(async () => {
+        return new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: "1",
+            error: "policy check failed",
+          }),
+          { status: 403 }
+        );
+      }) as typeof fetch;
+
+      const rpc = createSponsorshipRpc({ endpoint: TEST_ENDPOINT });
+
+      try {
+        await sponsorTransaction(rpc, tx);
+        throw new Error("Expected sponsorTransaction to throw");
+      } catch (error) {
+        expect(error).toBeInstanceOf(SponsorshipError);
+        expect((error as SponsorshipError).code).toBe(-1);
+        expect((error as SponsorshipError).message).toBe("policy check failed");
+      }
     });
 
     it("throws when network request fails", async () => {
@@ -512,7 +482,7 @@ describe("solana-sponsorship-sdk", () => {
       await expect(rpc.getFeePayer().send()).rejects.toThrow();
     });
 
-    it("throws when server returns non-200 HTTP status", async () => {
+    it("throws when server returns a non-JSON error body", async () => {
       globalThis.fetch = mock(async () => {
         return new Response("Internal Server Error", { status: 500 });
       }) as typeof fetch;

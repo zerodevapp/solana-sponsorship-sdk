@@ -34,7 +34,6 @@ import {
   appendTransactionMessageInstructions,
   setTransactionMessageFeePayerSigner,
   createNoopSigner,
-  sendTransactionWithoutConfirmingFactory,
 } from "@solana/kit";
 import { getTransferSolInstruction } from "@solana-program/system";
 import { sponsorTransaction, createSponsorshipRpc } from "@zerodev/solana-sponsorship-sdk";
@@ -88,11 +87,10 @@ async function main() {
 
   // Sign and sponsor the transaction
   const signedMessage = await partiallySignTransactionMessageWithSigners(sponsoredMessage);
-  const sponsoredTransaction = await sponsorTransaction(sponsorshipRpc, signedMessage);
-
-  // Send the transaction
-  const sendTransaction = sendTransactionWithoutConfirmingFactory({ rpc: solanaRpc });
-  await sendTransaction(sponsoredTransaction, { commitment: "confirmed" });
+  const response = await sponsorTransaction(sponsorshipRpc, signedMessage);
+  console.log(
+    `Sponsored and broadcast by server: https://explorer.solana.com/tx/${response.signature}?cluster=devnet`
+  );
 }
 ```
 
@@ -111,7 +109,8 @@ async function main() {
 Creates a sponsorship RPC client for interacting with the sponsorship server.
 
 #### `sponsorTransaction(rpc, message)`
-Sponsors a transaction by adding the sponsor's signature.
+Sponsors a transaction and returns a `SponsorshipResponse`.
+`response.signature` is the broadcast transaction signature, and `response.message` is the sponsored base64 wire transaction returned by the server.
 
 #### `getFeePayer()`
 Gets the sponsor's fee payer address from the sponsorship server.
@@ -124,4 +123,4 @@ Contributions are welcome! Please read our contributing guidelines before submit
 
 ## License
 
-MIT License 
+MIT License
