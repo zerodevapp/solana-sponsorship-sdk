@@ -1,7 +1,15 @@
 {
   "name": "@zerodev/solana-sponsorship-sdk",
   "version": "0.0.1",
-  "description": "A functional Solana sponsorship SDK",
+  "description": "TypeScript SDK for sponsoring Solana transactions via ZeroDev",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zerodevapp/solana-sponsorship-sdk.git"
+  },
+  "homepage": "https://github.com/zerodevapp/solana-sponsorship-sdk#readme",
+  "bugs": {
+    "url": "https://github.com/zerodevapp/solana-sponsorship-sdk/issues"
+  },
   "type": "module",
   "main": "./dist/index.js",
   "module": "./dist/index.js",

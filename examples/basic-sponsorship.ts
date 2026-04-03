@@ -15,7 +15,7 @@ import {
   createNoopSigner,
 } from "@solana/kit";
 import { getTransferSolInstruction } from "@solana-program/system";
-import { sponsorTransaction, createSponsorshipRpc } from "../src/sponsorship";
+import { sponsorTransaction, createSponsorshipRpc } from "@zerodev/solana-sponsorship-sdk";
 import { readFileSync } from "fs";
 
 async function main() {
@@ -33,12 +33,8 @@ async function main() {
   }
 
   // Create RPC clients
-  // Production (via gateway): https://meta.zerodev.app/v3/<projectId>/solana/devnet
-  // Local development (direct): http://127.0.0.1:8080/devnet
-
   const sponsorshipRpc = createSponsorshipRpc({
-    // endpoint: "http://127.0.0.1:8080/devnet",
-    endpoint: `https://staging-rpc.zerodev.app/api/v3/svm/${projectId}/chain/9034109931`,
+    endpoint: `https://rpc.zerodev.app/api/v3/svm/${projectId}/chain/9034109931`,
   });
 
   const solanaRpc = createSolanaRpc(devnet("https://api.devnet.solana.com"));
