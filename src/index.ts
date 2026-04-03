@@ -1,5 +1,7 @@
 export {
     type SponsorshipApi,
+    type SponsorshipRpc,
+    type SponsorshipRpcRequest,
     type SponsorshipRequest,
     type SponsorshipResponse,
     type SponsorshipConfig,
