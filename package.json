@@ -34,17 +34,23 @@
     "typescript",
     "zerodev"
   ],
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
   "author": "ZeroDev",
   "license": "MIT",
   "devDependencies": {
-    "@types/node": "^20.0.0",
-    "typescript": "^5.0.0",
-    "eslint": "^8.0.0",
-    "prettier": "^3.0.0",
-    "bun-types": "latest"
+    "@solana/kit": "2.1.0",
+    "@solana-program/system": "0.7.0",
+    "@types/node": "20.17.23",
+    "typescript": "5.8.2",
+    "eslint": "8.57.1",
+    "prettier": "3.5.3",
+    "bun-types": "1.2.4"
   },
-  "dependencies": {
-    "@solana/kit": "^2.1.0",
-    "@solana-program/system": "^0.7.0"
+  "peerDependencies": {
+    "@solana/kit": "^2.1.0"
   }
 } 

@@ -73,6 +73,15 @@ export interface SponsorshipApi {
   getFeePayer(): Address;
 }
 
+export interface SponsorshipRpcRequest<TResponse> {
+  send(options?: { abortSignal?: AbortSignal }): Promise<TResponse>;
+}
+
+export interface SponsorshipRpc {
+  requestSponsorship(request: SponsorshipRequest): SponsorshipRpcRequest<SponsorshipResponse>;
+  getFeePayer(): SponsorshipRpcRequest<Address>;
+}
+
 // RPC API implementation
 const sponsorshipRpcApi = new Proxy({} as RpcApi<SponsorshipApi>, {
   get(
@@ -147,7 +156,7 @@ function createSponsorshipTransport(url: string): RpcTransport {
 }
 
 // RPC client creation
-export function createSponsorshipRpc(config: SponsorshipConfig) {
+export function createSponsorshipRpc(config: SponsorshipConfig): SponsorshipRpc {
   return createRpc({
     api: sponsorshipRpcApi,
     transport: createSponsorshipTransport(config.endpoint),
@@ -158,7 +167,7 @@ export function createSponsorshipRpc(config: SponsorshipConfig) {
 export async function setTransactionMessageSponsorFeePayer<
   TMessage extends TransactionMessage,
 >(
-  rpc: ReturnType<typeof createSponsorshipRpc>,
+  rpc: SponsorshipRpc,
   message: TMessage
 ): Promise<TMessage & ITransactionMessageWithFeePayer<string>> {
   // Get the fee payer address from the RPC
@@ -175,7 +184,7 @@ export async function setTransactionMessageSponsorFeePayer<
 export async function setTransactionMessageSponsorFeePayerNoopSigner<
   TMessage extends TransactionMessage,
 >(
-  rpc: ReturnType<typeof createSponsorshipRpc>,
+  rpc: SponsorshipRpc,
   message: TMessage
 ): Promise<TMessage & ITransactionMessageWithFeePayerSigner<string>> {
   // Get the fee payer address from the RPC
@@ -194,7 +203,7 @@ export async function setTransactionMessageSponsorFeePayerNoopSigner<
 
 // Main sponsorship function
 export async function sponsorTransaction(
-  rpc: ReturnType<typeof createSponsorshipRpc>,
+  rpc: SponsorshipRpc,
   message: Transaction
 ): Promise<SponsorshipResponse> {
   const encodedMessage = getBase64EncodedWireTransaction(message);
