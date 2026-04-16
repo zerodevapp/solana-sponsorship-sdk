@@ -89,7 +89,10 @@ With Privy, the wallet is managed for you. Instead of `partiallySignTransactionM
 
 ```typescript
 import { compileTransaction, getTransactionEncoder, getTransactionDecoder } from "@solana/kit";
-import { signTransaction } from "@privy-io/react-auth/solana"; // useSignTransaction() hook
+import { useSignTransaction } from "@privy-io/react-auth/solana";
+
+// Inside your React component:
+const { signTransaction } = useSignTransaction();
 
 // Build the transaction message with pipe() as in Quick Start, then:
 const unsignedTx = compileTransaction(message);
@@ -119,7 +122,9 @@ if (!primaryWallet || !isSolanaWallet(primaryWallet)) throw new Error("No Solana
 const unsignedTx = compileTransaction(message);
 const encoded = new Uint8Array(getTransactionEncoder().encode(unsignedTx));
 
-// Sign with Dynamic, then decode and sponsor
+// Sign with Dynamic, then decode and sponsor.
+// The `as any` casts are needed because Dynamic's signer types may differ
+// from the @solana/web3.js VersionedTransaction import.
 const { VersionedTransaction } = await import("@solana/web3.js");
 const signer = await primaryWallet.getSigner();
 const versionedTx = VersionedTransaction.deserialize(encoded);

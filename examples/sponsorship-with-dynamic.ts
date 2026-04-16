@@ -68,6 +68,7 @@ export function useSponsorMainnetTransferWithDynamic() {
       solanaRpcUrl = "https://api.mainnet-beta.solana.com",
     } = params;
 
+    // Chain ID: 9034109930 = mainnet, 9034109931 = devnet
     const sponsorshipRpc = createSponsorshipRpc({
       endpoint: `https://rpc.zerodev.app/api/v3/svm/${projectId}/chain/9034109930`,
     });
@@ -85,6 +86,8 @@ export function useSponsorMainnetTransferWithDynamic() {
 
     const feePayer = await sponsorshipRpc.getFeePayer().send();
 
+    // version: 0 (v0) is required because Dynamic's signer operates on
+    // @solana/web3.js VersionedTransaction, which only supports v0 messages.
     const unsignedTransaction = pipe(
       createTransactionMessage({ version: 0 }),
       (message) =>
@@ -115,6 +118,8 @@ export function useSponsorMainnetTransferWithDynamic() {
     const { VersionedTransaction } = await import("@solana/web3.js");
     const signer = await solanaWallet.getSigner();
     const versionedTx = VersionedTransaction.deserialize(encoded);
+    // Dynamic's signer types expect its own VersionedTransaction which may
+    // differ from the @solana/web3.js import, so the cast is needed.
     const signedTx = await signer.signTransaction(versionedTx as any);
     const signedBytes = (signedTx as { serialize(): Uint8Array }).serialize();
 

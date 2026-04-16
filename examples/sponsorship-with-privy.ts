@@ -92,6 +92,7 @@ export function useSponsorMainnetTransferWithPrivyEmbedded() {
       solanaRpcUrl = "https://api.mainnet-beta.solana.com",
     } = params;
 
+    // Chain ID: 9034109930 = mainnet, 9034109931 = devnet
     const sponsorshipRpc = createSponsorshipRpc({
       endpoint: `https://rpc.zerodev.app/api/v3/svm/${projectId}/chain/9034109930`,
     });
