@@ -83,6 +83,58 @@ async function main() {
 }
 ```
 
+## Usage with Privy
+
+With Privy, the wallet is managed for you. Instead of `partiallySignTransactionMessageWithSigners`, compile the transaction to bytes and use Privy's `signTransaction`:
+
+```typescript
+import { compileTransaction, getTransactionEncoder, getTransactionDecoder } from "@solana/kit";
+import { useSignTransaction } from "@privy-io/react-auth/solana";
+
+// Inside your React component:
+const { signTransaction } = useSignTransaction();
+
+// Build the transaction message with pipe() as in Quick Start, then:
+const unsignedTx = compileTransaction(message);
+const encoded = new Uint8Array(getTransactionEncoder().encode(unsignedTx));
+
+// Sign with Privy, then decode and sponsor
+const { signedTransaction } = await signTransaction({ transaction: encoded, wallet });
+const decoded = getTransactionDecoder().decode(signedTransaction);
+const result = await sponsorTransaction(sponsorshipRpc, decoded);
+```
+
+See [`examples/sponsorship-with-privy.ts`](./examples/sponsorship-with-privy.ts) for a complete example.
+
+## Usage with Dynamic
+
+Dynamic's signer uses `@solana/web3.js` `VersionedTransaction` internally (already a transitive dependency of `@dynamic-labs/solana` — no extra install needed). Compile the transaction to bytes, deserialize for Dynamic's signer via dynamic import, then decode back for sponsorship:
+
+```typescript
+import { compileTransaction, getTransactionEncoder, getTransactionDecoder } from "@solana/kit";
+import { isSolanaWallet } from "@dynamic-labs/solana";
+import { useDynamicContext } from "@dynamic-labs/sdk-react-core";
+
+const { primaryWallet } = useDynamicContext();
+if (!primaryWallet || !isSolanaWallet(primaryWallet)) throw new Error("No Solana wallet");
+
+// Build the transaction message with pipe() as in Quick Start, then:
+const unsignedTx = compileTransaction(message);
+const encoded = new Uint8Array(getTransactionEncoder().encode(unsignedTx));
+
+// Sign with Dynamic, then decode and sponsor.
+// The `as any` casts are needed because Dynamic's signer types may differ
+// from the @solana/web3.js VersionedTransaction import.
+const { VersionedTransaction } = await import("@solana/web3.js");
+const signer = await primaryWallet.getSigner();
+const versionedTx = VersionedTransaction.deserialize(encoded);
+const signedTx = await signer.signTransaction(versionedTx as any);
+const decoded = getTransactionDecoder().decode((signedTx as any).serialize());
+const result = await sponsorTransaction(sponsorshipRpc, decoded);
+```
+
+See [`examples/sponsorship-with-dynamic.ts`](./examples/sponsorship-with-dynamic.ts) for a complete example.
+
 ## Documentation
 
 ### Core Concepts
