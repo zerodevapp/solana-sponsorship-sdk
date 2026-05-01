@@ -42,13 +42,13 @@
   "author": "ZeroDev",
   "license": "MIT",
   "devDependencies": {
-    "@solana/kit": "2.1.0",
-    "@solana-program/system": "0.7.0",
-    "@types/node": "20.17.23",
-    "typescript": "5.8.2",
-    "eslint": "8.57.1",
-    "prettier": "3.5.3",
-    "bun-types": "1.2.4"
+    "@solana/kit": "6.8.0",
+    "@solana-program/system": "0.12.0",
+    "@types/node": "25.6.0",
+    "typescript": "6.0.3",
+    "eslint": "10.3.0",
+    "prettier": "3.8.3",
+    "bun-types": "1.3.13"
   },
   "peerDependencies": {
     "@solana/kit": "^2.1.0"
