@@ -38,4 +38,7 @@ coverage/
 # Misc
 .cache/
 .temp/
-*.tsbuildinfo 
+*.tsbuildinfo
+
+# Claude worktrees (created by EnterWorktree)
+.claude/worktrees/
