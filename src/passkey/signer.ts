@@ -29,8 +29,9 @@ export function createBrowserPasskeySigner(params: {
   };
 }
 
-function derToRawLowS(der: Uint8Array): Uint8Array {
+export function derToRawLowS(der: Uint8Array): Uint8Array {
   if (der[0] !== 0x30) throw new Error("bad DER signature");
+  if (der[1] & 0x80) throw new Error("unsupported DER long-form length");
   let i = 2;
   if (der[i++] !== 0x02) throw new Error("bad DER r");
   const rLen = der[i++];
