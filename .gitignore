@@ -40,5 +40,5 @@ coverage/
 .temp/
 *.tsbuildinfo
 
-# Claude worktrees (created by EnterWorktree)
-.claude/worktrees/
+# Claude scratch space (designs, worktrees, plans — local-only)
+.claude/
