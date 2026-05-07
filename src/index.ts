@@ -14,3 +14,5 @@ export {
     setTransactionMessageSponsorFeePayer,
     setTransactionMessageSponsorFeePayerNoopSigner
 } from './sponsorship'
+
+export * as passkey from './passkey'
