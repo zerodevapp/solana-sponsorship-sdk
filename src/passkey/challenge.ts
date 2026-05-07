@@ -2,8 +2,8 @@
  * Challenge derivation for swig-wallet Secp256r1 (passkey) authorities.
  *
  * @swig-wallet/kit@1.9.1 does NOT export a standalone challenge hash helper.
- * The digest logic lives inside `prepareSecp256r1Payload` in @swig-wallet/lib
- * (node_modules/@swig-wallet/lib/dist/index.js, function at line ~3925).
+ * The digest logic lives inside `prepareSecp256r1Payload` in @swig-wallet/lib@1.9.1
+ * (node_modules/@swig-wallet/lib/dist/index.js, line 3925).
  *
  * Canonical preimage (mirrors upstream exactly):
  *   message = dataPayload || accountsPayload || slot_le64 || odometer_le32
