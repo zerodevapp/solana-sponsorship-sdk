@@ -5,16 +5,16 @@ describe("createBrowserPasskeySigner", () => {
   let credentialsGet: ReturnType<typeof mock>;
 
   beforeEach(() => {
-    credentialsGet = mock(async (opts: any) => ({
+    credentialsGet = mock(async (opts: CredentialRequestOptions) => ({
       response: {
         signature: derEncode64ByteSig(new Uint8Array(64).fill(7)),
         authenticatorData: new Uint8Array(37).fill(1),
         clientDataJSON: new TextEncoder().encode(
-          JSON.stringify({ type: "webauthn.get", challenge: opts.publicKey.challenge, origin: "https://app.test" }),
+          JSON.stringify({ type: "webauthn.get", challenge: opts.publicKey?.challenge, origin: "https://app.test" }),
         ),
       },
     }));
-    (globalThis as any).navigator = { credentials: { get: credentialsGet } };
+    setCredentialGetter(credentialsGet);
   });
 
   it("calls navigator.credentials.get with rpId and credentialId", async () => {
@@ -46,7 +46,7 @@ describe("createBrowserPasskeySigner", () => {
 
   it("throws a clear error when no credential is returned", async () => {
     credentialsGet = mock(async () => null);
-    (globalThis as any).navigator = { credentials: { get: credentialsGet } };
+    setCredentialGetter(credentialsGet);
     const signer = createBrowserPasskeySigner({
       credentialId: new Uint8Array([1]),
       publicKeyBytes: new Uint8Array(33),
@@ -58,7 +58,7 @@ describe("createBrowserPasskeySigner", () => {
 
   it("wraps browser credential errors with passkey signing context", async () => {
     credentialsGet = mock(async () => { throw new Error("not allowed"); });
-    (globalThis as any).navigator = { credentials: { get: credentialsGet } };
+    setCredentialGetter(credentialsGet);
     const signer = createBrowserPasskeySigner({
       credentialId: new Uint8Array([1]),
       publicKeyBytes: new Uint8Array(33),
@@ -68,6 +68,13 @@ describe("createBrowserPasskeySigner", () => {
     await expect(signer.sign(new Uint8Array(32))).rejects.toThrow("passkey signing failed: not allowed");
   });
 });
+
+function setCredentialGetter(get: ReturnType<typeof mock>): void {
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    value: { credentials: { get } },
+  });
+}
 
 describe("derToRawLowS (unit)", () => {
   const N = BigInt("0xFFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551");
