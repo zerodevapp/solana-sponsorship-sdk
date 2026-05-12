@@ -10,37 +10,49 @@ export function createBrowserPasskeySigner(params: {
     publicKeyBytes: params.publicKeyBytes,
     rpId: params.rpId,
     sign: async (challenge: Uint8Array): Promise<WebAuthnAssertion> => {
-      const cred = (await navigator.credentials.get({
-        publicKey: {
-          challenge,
-          rpId: params.rpId,
-          allowCredentials: [{ type: "public-key", id: params.credentialId }],
-          userVerification: "required",
-        },
-      })) as PublicKeyCredential & { response: AuthenticatorAssertionResponse };
+      let cred: Credential | null;
+      try {
+        cred = await navigator.credentials.get({
+          publicKey: {
+            challenge,
+            rpId: params.rpId,
+            allowCredentials: [{ type: "public-key", id: params.credentialId }],
+            userVerification: "required",
+          },
+        });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        throw new Error(`passkey signing failed: ${message}`);
+      }
 
-      const r = new Uint8Array(cred.response.signature);
+      if (!cred) throw new Error("passkey signing failed: no credential returned");
+      const response = (cred as PublicKeyCredential).response as AuthenticatorAssertionResponse | undefined;
+      if (!response?.signature || !response.authenticatorData || !response.clientDataJSON) {
+        throw new Error("passkey signing failed: invalid assertion response");
+      }
+
       return {
-        signature: derToRawLowS(r),
-        authenticatorData: new Uint8Array(cred.response.authenticatorData),
-        clientDataJSON: new Uint8Array(cred.response.clientDataJSON),
+        signature: derToRawLowS(new Uint8Array(response.signature)),
+        authenticatorData: new Uint8Array(response.authenticatorData),
+        clientDataJSON: new Uint8Array(response.clientDataJSON),
       };
     },
   };
 }
 
 export function derToRawLowS(der: Uint8Array): Uint8Array {
-  if (der[0] !== 0x30) throw new Error("bad DER signature");
+  if (der.length < 2 || der[0] !== 0x30) throw new Error("bad DER signature");
   if (der[1] & 0x80) throw new Error("unsupported DER long-form length");
+  if (der[1] !== der.length - 2) throw new Error("bad DER signature length");
   let i = 2;
-  if (der[i++] !== 0x02) throw new Error("bad DER r");
-  const rLen = der[i++];
-  let r = der.slice(i, i + rLen); i += rLen;
-  if (der[i++] !== 0x02) throw new Error("bad DER s");
-  const sLen = der[i++];
-  let s = der.slice(i, i + sLen);
-  r = trimOrPadTo32(r);
-  s = trimOrPadTo32(s);
+  const parsedR = readDerInteger(der, i, "r");
+  i = parsedR.next;
+  const parsedS = readDerInteger(der, i, "s");
+  i = parsedS.next;
+  if (i !== der.length) throw new Error("bad DER signature length");
+
+  const r = trimOrPadTo32(parsedR.value);
+  const s = trimOrPadTo32(parsedS.value);
   const N = BigInt("0xFFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551");
   const HALF = N >> 1n;
   const sBig = bytesToBig(s);
@@ -49,6 +61,21 @@ export function derToRawLowS(der: Uint8Array): Uint8Array {
   out.set(r, 0);
   out.set(bigTo32Bytes(sLow), 32);
   return out;
+}
+
+function readDerInteger(der: Uint8Array, offset: number, label: "r" | "s"): { value: Uint8Array; next: number } {
+  let i = offset;
+  if (i >= der.length || der[i++] !== 0x02) throw new Error(`bad DER ${label}`);
+  if (i >= der.length) throw new Error("bad DER signature length");
+  const len = der[i++];
+  if (len & 0x80) throw new Error("unsupported DER long-form length");
+  if (len === 0) throw new Error(`bad DER ${label}`);
+  if (i + len > der.length) throw new Error("bad DER signature length");
+
+  const value = der.subarray(i, i + len);
+  if (value[0] & 0x80) throw new Error(`bad DER ${label}`);
+  if (value.length > 1 && value[0] === 0x00 && (value[1] & 0x80) === 0) throw new Error(`bad DER ${label}`);
+  return { value, next: i + len };
 }
 
 function trimOrPadTo32(b: Uint8Array): Uint8Array {

@@ -43,6 +43,30 @@ describe("createBrowserPasskeySigner", () => {
 
     expect(result.signature.length).toBe(64);
   });
+
+  it("throws a clear error when no credential is returned", async () => {
+    credentialsGet = mock(async () => null);
+    (globalThis as any).navigator = { credentials: { get: credentialsGet } };
+    const signer = createBrowserPasskeySigner({
+      credentialId: new Uint8Array([1]),
+      publicKeyBytes: new Uint8Array(33),
+      rpId: "app.test",
+    });
+
+    await expect(signer.sign(new Uint8Array(32))).rejects.toThrow("passkey signing failed: no credential returned");
+  });
+
+  it("wraps browser credential errors with passkey signing context", async () => {
+    credentialsGet = mock(async () => { throw new Error("not allowed"); });
+    (globalThis as any).navigator = { credentials: { get: credentialsGet } };
+    const signer = createBrowserPasskeySigner({
+      credentialId: new Uint8Array([1]),
+      publicKeyBytes: new Uint8Array(33),
+      rpId: "app.test",
+    });
+
+    await expect(signer.sign(new Uint8Array(32))).rejects.toThrow("passkey signing failed: not allowed");
+  });
 });
 
 describe("derToRawLowS (unit)", () => {
@@ -83,6 +107,22 @@ describe("derToRawLowS (unit)", () => {
     const longForm = new Uint8Array([0x30, 0x81, 0x44, 0x02, 0x20, ...new Uint8Array(32).fill(1),
                                      0x02, 0x20, ...new Uint8Array(32).fill(2)]);
     expect(() => derToRawLowS(longForm)).toThrow("unsupported DER long-form length");
+  });
+
+  it("throws when DER contains trailing bytes outside the sequence", () => {
+    const valid = derEncode64ByteSig(new Uint8Array(64).fill(7));
+    const trailing = new Uint8Array(valid.length + 1);
+    trailing.set(valid);
+    trailing[valid.length] = 0x00;
+
+    expect(() => derToRawLowS(trailing)).toThrow("bad DER signature length");
+  });
+
+  it("throws when high-bit integers omit DER positive padding", () => {
+    const raw = new Uint8Array(64).fill(7);
+    raw[0] = 0x80;
+
+    expect(() => derToRawLowS(derEncode64ByteSig(raw))).toThrow("bad DER r");
   });
 });
 
