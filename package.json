@@ -42,15 +42,20 @@
   "author": "ZeroDev",
   "license": "MIT",
   "devDependencies": {
-    "@solana/kit": "2.1.0",
+    "@simplewebauthn/server": "^13.3.0",
     "@solana-program/system": "0.7.0",
+    "@solana/kit": "2.1.0",
     "@types/node": "20.17.23",
-    "typescript": "5.8.2",
+    "bun-types": "1.2.4",
     "eslint": "8.57.1",
     "prettier": "3.5.3",
-    "bun-types": "1.2.4"
+    "typescript": "5.8.2"
   },
   "peerDependencies": {
     "@solana/kit": "^2.1.0"
+  },
+  "dependencies": {
+    "@noble/hashes": "1.8.0",
+    "@swig-wallet/kit": "1.9.1"
   }
-} 
+}
