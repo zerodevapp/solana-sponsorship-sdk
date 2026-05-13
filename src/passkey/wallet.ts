@@ -1,8 +1,11 @@
 import {
   appendTransactionMessageInstructions,
   blockhash,
+  compileTransaction,
+  createNoopSigner,
   createTransactionMessage,
   pipe,
+  setTransactionMessageFeePayerSigner,
   setTransactionMessageLifetimeUsingBlockhash,
   type Address,
   type Rpc,
@@ -15,8 +18,9 @@ import {
 } from "@swig-wallet/lib";
 
 import type { SponsorshipRpc } from "../sponsorship";
-import { setTransactionMessageSponsorFeePayerNoopSigner } from "../sponsorship";
+import { sponsorTransaction } from "../sponsorship";
 import { MAX_SESSION_SLOTS } from "./constants";
+import type { PasskeyWallet } from "./types";
 
 export type BuildCreatePasskeyWalletTxParams = {
   sponsorshipRpc: SponsorshipRpc;
@@ -66,18 +70,48 @@ export async function buildCreatePasskeyWalletTx(
   return { message, walletAddress, walletId };
 }
 
+export type CreatePasskeyWalletParams = {
+  sponsorshipRpc: SponsorshipRpc;
+  solanaRpc: Rpc<SolanaRpcApi>;
+  credentialId: Uint8Array;
+  publicKeyBytes: Uint8Array;
+  walletId?: Uint8Array;
+};
+
+export async function createPasskeyWallet(
+  params: CreatePasskeyWalletParams,
+): Promise<{ wallet: PasskeyWallet; signature: string }> {
+  const { message, walletAddress } = await buildCreatePasskeyWalletTx({
+    sponsorshipRpc: params.sponsorshipRpc,
+    solanaRpc: params.solanaRpc,
+    passkeyPublicKeyBytes: params.publicKeyBytes,
+    walletId: params.walletId,
+  });
+
+  const transaction = compileTransaction(message);
+  const { signature } = await sponsorTransaction(params.sponsorshipRpc, transaction);
+
+  return {
+    wallet: {
+      address: walletAddress,
+      credentialId: params.credentialId,
+      publicKeyBytes: params.publicKeyBytes,
+    },
+    signature,
+  };
+}
+
 async function composeCreateMessage(args: {
   sponsorshipRpc: SponsorshipRpc;
   createIx: Awaited<ReturnType<typeof getCreateSwigInstruction>>;
   latestBlockhash: { blockhash: string; lastValidBlockHeight: bigint };
 }) {
-  const base = createTransactionMessage({ version: 0 });
-  const withFeePayer = await setTransactionMessageSponsorFeePayerNoopSigner(
-    args.sponsorshipRpc,
-    base,
-  );
+  const sponsorAddress = await args.sponsorshipRpc.getFeePayer().send();
+  const sponsorSigner = createNoopSigner(sponsorAddress);
+
   return pipe(
-    withFeePayer,
+    createTransactionMessage({ version: 0 }),
+    (m) => setTransactionMessageFeePayerSigner(sponsorSigner, m),
     (m) => appendTransactionMessageInstructions([args.createIx], m),
     (m) =>
       setTransactionMessageLifetimeUsingBlockhash(

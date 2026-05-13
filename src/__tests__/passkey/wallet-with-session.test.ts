@@ -1,0 +1,192 @@
+import { describe, it, expect, mock, beforeEach } from "bun:test";
+import { address, type Address } from "@solana/kit";
+
+// --- Upstream stubs (factory hoisted; call address() lazily) ----------
+type FakeSwig = {
+  findRolesByAuthorityAddress: (pubkey: Uint8Array) => { id: number }[];
+  findRoleBySessionKey: (sessionKey: Address) => { id: number } | null;
+};
+
+let stubSwig: FakeSwig = {
+  findRolesByAuthorityAddress: () => [{ id: 0 }],
+  findRoleBySessionKey: () => null,
+};
+let sessionCreationShouldFail = false;
+
+mock.module("@swig-wallet/kit", () => {
+  return {
+    get SWIG_PROGRAM_ADDRESS() {
+      return address("swigypWHEksbC64pWKwah1WTeh9JXwx8H1rJHLdbQMB");
+    },
+    fetchSwig: async () => stubSwig,
+    findSwigPda: async (walletId: Uint8Array) => {
+      // Deterministic stub: derive a fake address from the first 4 bytes of walletId.
+      const seed = Array.from(walletId.slice(0, 8))
+        .map((b) => b.toString(16).padStart(2, "0"))
+        .join("");
+      void seed;
+      return address("WaLLet1111111111111111111111111111111111111");
+    },
+    getCreateSwigInstruction: async () => ({
+      programAddress: address(
+        "swigypWHEksbC64pWKwah1WTeh9JXwx8H1rJHLdbQMB",
+      ),
+      accounts: [],
+      data: new Uint8Array([0xee]),
+    }),
+    getSignInstructions: async () => [],
+    getCreateSessionInstructions: async () => {
+      if (sessionCreationShouldFail) {
+        throw new Error("upstream simulated failure");
+      }
+      return [
+        {
+          programAddress: address(
+            "swigypWHEksbC64pWKwah1WTeh9JXwx8H1rJHLdbQMB",
+          ),
+          accounts: [],
+          data: new Uint8Array([0xcd]),
+        },
+      ];
+    },
+  };
+});
+
+import {
+  createPasskeyWalletWithSession,
+  SessionBootstrapError,
+} from "../../passkey/session";
+import { fakePasskeyPubkey } from "./helpers";
+import type { SponsorshipRpc } from "../../sponsorship";
+
+const SPONSOR = "FeePayer11111111111111111111111111111111111";
+
+function makeSponsorshipRpc(opts: {
+  feePayer: string;
+  walletSig: string;
+  sessionSig: string;
+}): SponsorshipRpc {
+  let callCount = 0;
+  return {
+    getFeePayer: () => ({ send: async () => address(opts.feePayer) }),
+    requestSponsorship: () => ({
+      send: async () => {
+        callCount++;
+        return {
+          signature: callCount === 1 ? opts.walletSig : opts.sessionSig,
+          feePayer: opts.feePayer,
+          fee: 5000,
+          message: "" as never,
+        };
+      },
+    }),
+  } as unknown as SponsorshipRpc;
+}
+
+function mockSolanaRpc() {
+  return {
+    getLatestBlockhash: () => ({
+      send: async () => ({
+        value: {
+          blockhash: "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi",
+          lastValidBlockHeight: 100n,
+        },
+      }),
+    }),
+    getSlot: () => ({ send: async () => 100n }),
+  } as any;
+}
+
+function makePasskeySigner(publicKeyBytes: Uint8Array) {
+  return {
+    publicKeyBytes,
+    credentialId: new Uint8Array([1, 2, 3]),
+    rpId: "app.test",
+    sign: mock(async () => ({
+      signature: new Uint8Array(64),
+      authenticatorData: new Uint8Array(37),
+      clientDataJSON: new TextEncoder().encode(
+        '{"type":"webauthn.get","challenge":"","origin":"https://app.test"}',
+      ),
+    })),
+  };
+}
+
+describe("createPasskeyWalletWithSession", () => {
+  beforeEach(() => {
+    sessionCreationShouldFail = false;
+    stubSwig = {
+      findRolesByAuthorityAddress: () => [{ id: 0 }],
+      findRoleBySessionKey: () => null,
+    };
+  });
+
+  it("happy path: returns wallet + both signatures + session", async () => {
+    const pub = fakePasskeyPubkey();
+    const result = await createPasskeyWalletWithSession({
+      sponsorshipRpc: makeSponsorshipRpc({
+        feePayer: SPONSOR,
+        walletSig: "w".repeat(64),
+        sessionSig: "s".repeat(64),
+      }),
+      solanaRpc: mockSolanaRpc(),
+      credentialId: new Uint8Array([1, 2, 3]),
+      publicKeyBytes: pub,
+      passkeySigner: makePasskeySigner(pub),
+      sessionDurationSlots: 1_000n,
+    });
+
+    expect("session" in result).toBe(true);
+    if (!("session" in result)) throw new Error("type narrowing");
+    expect(result.walletSignature).toBe("w".repeat(64));
+    expect(result.sessionSignature).toBe("s".repeat(64));
+    expect(result.session.expiresAtSlot).toBe(1_100n);
+    expect(result.wallet.publicKeyBytes).toEqual(pub);
+  });
+
+  it("partial-success: wallet succeeds but session fails -> returns wallet + sessionError", async () => {
+    sessionCreationShouldFail = true;
+    const pub = fakePasskeyPubkey();
+
+    const result = await createPasskeyWalletWithSession({
+      sponsorshipRpc: makeSponsorshipRpc({
+        feePayer: SPONSOR,
+        walletSig: "w".repeat(64),
+        sessionSig: "s".repeat(64),
+      }),
+      solanaRpc: mockSolanaRpc(),
+      credentialId: new Uint8Array([1, 2, 3]),
+      publicKeyBytes: pub,
+      passkeySigner: makePasskeySigner(pub),
+      sessionDurationSlots: 1_000n,
+    });
+
+    expect("sessionError" in result).toBe(true);
+    if (!("sessionError" in result)) throw new Error("type narrowing");
+    expect(result.sessionError).toBeInstanceOf(SessionBootstrapError);
+    expect(result.walletSignature).toBe("w".repeat(64));
+    expect(result.wallet.publicKeyBytes).toEqual(pub);
+  });
+
+  it("wallet creation failure propagates (no partial result wrapped)", async () => {
+    const failingSponsorRpc = {
+      getFeePayer: () => ({ send: async () => address(SPONSOR) }),
+      requestSponsorship: () => ({
+        send: async () => {
+          throw new Error("simulated wallet creation network failure");
+        },
+      }),
+    } as unknown as SponsorshipRpc;
+
+    await expect(
+      createPasskeyWalletWithSession({
+        sponsorshipRpc: failingSponsorRpc,
+        solanaRpc: mockSolanaRpc(),
+        credentialId: new Uint8Array([1]),
+        publicKeyBytes: fakePasskeyPubkey(),
+        passkeySigner: makePasskeySigner(fakePasskeyPubkey()),
+        sessionDurationSlots: 1_000n,
+      }),
+    ).rejects.toThrow(/simulated wallet creation/);
+  });
+});

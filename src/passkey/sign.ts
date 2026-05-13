@@ -1,8 +1,10 @@
 import {
   appendTransactionMessageInstructions,
   blockhash,
+  createNoopSigner,
   createTransactionMessage,
   pipe,
+  setTransactionMessageFeePayerSigner,
   setTransactionMessageLifetimeUsingBlockhash,
   type Address,
   type IInstruction,
@@ -13,7 +15,6 @@ import { fetchSwig, getSignInstructions } from "@swig-wallet/kit";
 import type { KitInstruction } from "@swig-wallet/lib";
 
 import type { SponsorshipRpc } from "../sponsorship";
-import { setTransactionMessageSponsorFeePayerNoopSigner } from "../sponsorship";
 import { passkeySignerToSigningFn } from "./signing-fn";
 import type { PasskeySigner } from "./types";
 
@@ -53,13 +54,10 @@ export async function buildPasskeySignedTransaction(
     },
   );
 
-  const base = createTransactionMessage({ version: 0 });
-  const withFeePayer = await setTransactionMessageSponsorFeePayerNoopSigner(
-    params.sponsorshipRpc,
-    base,
-  );
+  const sponsorSigner = createNoopSigner(sponsor);
   const message = pipe(
-    withFeePayer,
+    createTransactionMessage({ version: 0 }),
+    (m) => setTransactionMessageFeePayerSigner(sponsorSigner, m),
     (m) => appendTransactionMessageInstructions(swigIxs, m),
     (m) =>
       setTransactionMessageLifetimeUsingBlockhash(
