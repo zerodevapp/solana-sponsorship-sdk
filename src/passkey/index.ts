@@ -7,3 +7,7 @@ export {
   type BuildCreatePasskeyWalletTxParams,
   type BuildCreatePasskeyWalletTxResult,
 } from "./wallet";
+export {
+  passkeySignerToSigningFn,
+  type UpstreamSigningFn,
+} from "./signing-fn";
