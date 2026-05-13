@@ -203,7 +203,7 @@ describe("buildSessionSignedTransaction", () => {
   it("returns a compiled transaction with the session signer's signature filled in", async () => {
     const session = await makeSession({ expiresAtSlot: 5_000n });
 
-    const { transaction } = await buildSessionSignedTransaction({
+    const transaction = await buildSessionSignedTransaction({
       wallet: WALLET,
       session,
       sponsorshipRpc: makeSponsorshipRpc({ feePayer: SPONSOR }),
@@ -220,7 +220,7 @@ describe("buildSessionSignedTransaction", () => {
   it("returns a transaction that survives base64 wire encoding", async () => {
     const session = await makeSession({ expiresAtSlot: 5_000n });
 
-    const { transaction } = await buildSessionSignedTransaction({
+    const transaction = await buildSessionSignedTransaction({
       wallet: WALLET,
       session,
       sponsorshipRpc: makeSponsorshipRpc({ feePayer: SPONSOR }),

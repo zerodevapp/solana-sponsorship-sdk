@@ -131,7 +131,7 @@ export type BuildSessionSignedTransactionParams = {
 
 export async function buildSessionSignedTransaction(
   params: BuildSessionSignedTransactionParams,
-): Promise<{ transaction: Transaction }> {
+): Promise<Transaction> {
   const sponsor = await params.sponsorshipRpc.getFeePayer().send();
   const { value: latest } = await params.solanaRpc.getLatestBlockhash().send();
   const currentSlot = await params.solanaRpc.getSlot().send();
@@ -162,14 +162,12 @@ export async function buildSessionSignedTransaction(
     { payer: sponsor },
   );
 
-  const transaction = await compileWithSponsor({
+  return compileWithSponsor({
     sponsorshipRpc: params.sponsorshipRpc,
     instructions: swigIxs,
     latestBlockhash: latest,
     extraSigner: params.session.signer,
   });
-
-  return { transaction };
 }
 
 // =========================================================================

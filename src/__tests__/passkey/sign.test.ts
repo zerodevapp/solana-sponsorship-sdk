@@ -40,7 +40,7 @@ mock.module("@swig-wallet/kit", () => {
 });
 
 import { buildPasskeySignedTransaction } from "../../passkey/sign";
-import { fakePasskeyPubkey, mockSolanaRpc, mockSponsorshipRpc, SWIG_PROGRAM_ID } from "./helpers";
+import { fakePasskeyPubkey, mockSolanaRpc, mockSponsorshipRpc } from "./helpers";
 
 const SPONSOR = "FeePayer11111111111111111111111111111111111";
 const WALLET = address("So11111111111111111111111111111111111111112");
@@ -103,11 +103,11 @@ describe("buildPasskeySignedTransaction", () => {
     expect(typeof options.signingFn).toBe("function");
   });
 
-  it("returns a compiled message whose first swig ix comes from getSignInstructions", async () => {
+  it("returns a compiled transaction whose sponsor sig slot is empty (server fills it)", async () => {
     const passkeyPub = fakePasskeyPubkey();
     stubSwig = makeStubSwigWithRole(passkeyPub, 0);
 
-    const result = await buildPasskeySignedTransaction({
+    const tx = await buildPasskeySignedTransaction({
       wallet: WALLET,
       signer: makeSigner(passkeyPub),
       sponsorshipRpc: mockSponsorshipRpc({ feePayer: SPONSOR }),
@@ -115,8 +115,9 @@ describe("buildPasskeySignedTransaction", () => {
       innerInstructions: [],
     });
 
-    expect(result.message.instructions).toHaveLength(1);
-    expect(result.message.instructions[0].programAddress).toBe(SWIG_PROGRAM_ID);
+    expect(tx.signatures).toBeDefined();
+    expect(tx.signatures[SPONSOR as any]).toBeNull();
+    expect(tx.messageBytes).toBeInstanceOf(Uint8Array);
   });
 
   it("throws when no role matches the passkey pubkey on chain", async () => {

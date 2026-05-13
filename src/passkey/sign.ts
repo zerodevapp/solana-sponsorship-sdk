@@ -1,6 +1,7 @@
 import {
   appendTransactionMessageInstructions,
   blockhash,
+  compileTransaction,
   createNoopSigner,
   createTransactionMessage,
   pipe,
@@ -10,6 +11,7 @@ import {
   type IInstruction,
   type Rpc,
   type SolanaRpcApi,
+  type Transaction,
 } from "@solana/kit";
 import { fetchSwig, getSignInstructions } from "@swig-wallet/kit";
 import type { KitInstruction } from "@swig-wallet/lib";
@@ -28,7 +30,7 @@ export type BuildPasskeySignedTransactionParams = {
 
 export async function buildPasskeySignedTransaction(
   params: BuildPasskeySignedTransactionParams,
-) {
+): Promise<Transaction> {
   const sponsor = await params.sponsorshipRpc.getFeePayer().send();
   const { value: latest } = await params.solanaRpc.getLatestBlockhash().send();
   const currentSlot = await params.solanaRpc.getSlot().send();
@@ -69,5 +71,5 @@ export async function buildPasskeySignedTransaction(
       ),
   );
 
-  return { message };
+  return compileTransaction(message);
 }
