@@ -11,3 +11,7 @@ export {
   passkeySignerToSigningFn,
   type UpstreamSigningFn,
 } from "./signing-fn";
+export {
+  buildPasskeySignedTransaction,
+  type BuildPasskeySignedTransactionParams,
+} from "./sign";
