@@ -200,6 +200,27 @@ describe("buildSessionSignedTransaction", () => {
     expect(options.currentSlot).toBeUndefined();
   });
 
+  it("finds the role through Swig's session-key lookup", async () => {
+    const session = await makeSession({ expiresAtSlot: 5_000n });
+    stubSwig = {
+      findRolesByAuthorityAddress: () => [],
+      findRoleBySessionKey: (sessionKey) => (
+        sessionKey === session.signer.address ? { id: 9 } : null
+      ),
+    };
+
+    await buildSessionSignedTransaction({
+      wallet: WALLET,
+      session,
+      sponsorshipRpc: makeSponsorshipRpc({ feePayer: SPONSOR }),
+      solanaRpc: mockSolanaRpc({ slot: 100n }),
+      innerInstructions: [],
+    });
+
+    const [, roleId] = getSignInstructionsArgs as [unknown, number];
+    expect(roleId).toBe(9);
+  });
+
   it("returns a compiled transaction with the session signer's signature filled in", async () => {
     const session = await makeSession({ expiresAtSlot: 5_000n });
 
