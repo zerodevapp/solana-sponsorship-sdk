@@ -56,6 +56,7 @@
   },
   "dependencies": {
     "@noble/hashes": "1.8.0",
+    "@swig-wallet/lib": "1.9.1",
     "@swig-wallet/kit": "1.9.1"
   }
 }
