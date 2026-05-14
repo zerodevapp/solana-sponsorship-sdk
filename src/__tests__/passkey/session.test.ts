@@ -82,8 +82,8 @@ mock.module("@swig-wallet/kit", () => {
 import {
   buildSessionSignedTransaction,
   createSessionKey,
-  SessionExpiredError,
 } from "../../passkey/session";
+import { SessionExpiredError } from "../../passkey/errors";
 import { fakePasskeyPubkey, mockSolanaRpc } from "./helpers";
 import type { SponsorshipRpc } from "../../sponsorship";
 

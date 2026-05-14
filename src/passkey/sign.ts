@@ -17,6 +17,7 @@ import { fetchSwig, getSignInstructions } from "@swig-wallet/kit";
 import type { KitInstruction } from "@swig-wallet/lib";
 
 import type { SponsorshipRpc } from "../sponsorship";
+import { requirePasskeyRoleId } from "./role";
 import { passkeySignerToSigningFn } from "./signing-fn";
 import type { PasskeySigner } from "./types";
 
@@ -36,17 +37,11 @@ export async function buildPasskeySignedTransaction(
   const currentSlot = await params.solanaRpc.getSlot().send();
 
   const swig = await fetchSwig(params.solanaRpc, params.wallet);
-  const roles = swig.findRolesByAuthorityAddress(params.signer.publicKeyBytes);
-  if (roles.length === 0) {
-    throw new Error(
-      `no role found for passkey on swig ${params.wallet}`,
-    );
-  }
-  const role = roles[0];
+  const roleId = requirePasskeyRoleId(swig, params.signer, params.wallet);
 
   const swigIxs = await getSignInstructions(
     swig,
-    role.id,
+    roleId,
     params.innerInstructions as KitInstruction[],
     false,
     {

@@ -21,9 +21,8 @@ export {
   buildSessionSignedTransaction,
   createPasskeyWalletWithSession,
   createSessionKey,
-  SessionBootstrapError,
-  SessionExpiredError,
 } from "./session";
+export { SessionBootstrapError, SessionExpiredError } from "./errors";
 export type {
   BuildSessionSignedTransactionParams,
   CreatePasskeyWalletWithSessionParams,

@@ -26,34 +26,14 @@ import type { KitInstruction } from "@swig-wallet/lib";
 import type { SponsorshipRpc } from "../sponsorship";
 import { sponsorTransaction } from "../sponsorship";
 import { MAX_SESSION_SLOTS } from "./constants";
+import { SessionBootstrapError, SessionExpiredError } from "./errors";
+import { requirePasskeyRoleId } from "./role";
 import { passkeySignerToSigningFn } from "./signing-fn";
 import type { PasskeySigner, PasskeyWallet, SessionKey } from "./types";
 import {
   createPasskeyWallet,
   type CreatePasskeyWalletParams,
 } from "./wallet";
-
-export class SessionExpiredError extends Error {
-  readonly name = "SessionExpiredError";
-
-  constructor(
-    readonly currentSlot: bigint,
-    readonly expiresAtSlot: bigint,
-  ) {
-    super(
-      `session expired: currentSlot=${currentSlot} >= expiresAtSlot=${expiresAtSlot}`,
-    );
-  }
-}
-
-export class SessionBootstrapError extends Error {
-  readonly name = "SessionBootstrapError";
-  readonly cause: unknown;
-  constructor(message: string, cause: unknown) {
-    super(message);
-    this.cause = cause;
-  }
-}
 
 // =========================================================================
 // createSessionKey
@@ -83,15 +63,11 @@ export async function createSessionKey(
   const currentSlot = await params.solanaRpc.getSlot().send();
 
   const swig = await fetchSwig(params.solanaRpc, params.wallet);
-  const roles = swig.findRolesByAuthorityAddress(
-    params.passkeySigner.publicKeyBytes,
+  const parentRoleId = requirePasskeyRoleId(
+    swig,
+    params.passkeySigner,
+    params.wallet,
   );
-  if (roles.length === 0) {
-    throw new Error(
-      `no role found for passkey on swig ${params.wallet}`,
-    );
-  }
-  const parentRoleId = roles[0].id;
 
   const sessionIxs = await getCreateSessionInstructions(
     swig,
@@ -231,19 +207,11 @@ export async function createPasskeyWalletWithSession(
     walletId: params.walletId,
   });
 
-  let confirmation: WalletConfirmationResult;
-  try {
-    confirmation = await waitForSignatureConfirmation(
-      params.solanaRpc,
-      walletSignature,
-      walletConfirmation,
-    );
-  } catch (e) {
-    confirmation = {
-      kind: "timeout",
-      message: e instanceof Error ? e.message : String(e),
-    };
-  }
+  const confirmation = await waitForSignatureConfirmation(
+    params.solanaRpc,
+    walletSignature,
+    walletConfirmation,
+  );
 
   if (confirmation.kind === "failed") {
     throw new Error(confirmation.message);

@@ -61,8 +61,8 @@ mock.module("@swig-wallet/kit", () => {
 
 import {
   createPasskeyWalletWithSession,
-  SessionBootstrapError,
 } from "../../passkey/session";
+import { SessionBootstrapError } from "../../passkey/errors";
 import { fakePasskeyPubkey } from "./helpers";
 import type { SponsorshipRpc } from "../../sponsorship";
 
@@ -92,12 +92,14 @@ function makeSponsorshipRpc(opts: {
 
 function mockSolanaRpc(opts: {
   signatureStatuses?: Array<null | { confirmationStatus: "processed" | "confirmed" | "finalized"; err: unknown }>;
+  signatureStatusError?: Error;
 } = {}) {
   const signatureStatuses = opts.signatureStatuses ?? [
     { confirmationStatus: "confirmed" as const, err: null },
   ];
   let statusIndex = 0;
   const getSignatureStatuses = mock(async () => {
+    if (opts.signatureStatusError) throw opts.signatureStatusError;
     const status = signatureStatuses[Math.min(statusIndex, signatureStatuses.length - 1)];
     statusIndex++;
     if (status?.confirmationStatus === "confirmed" || status?.confirmationStatus === "finalized") {
@@ -256,6 +258,28 @@ describe("createPasskeyWalletWithSession", () => {
     expect(result.walletSignature).toBe("w".repeat(64));
     expect(result.wallet.publicKeyBytes).toEqual(pub);
     expect(result.sessionError.message).toMatch(/wallet creation confirmation/i);
+    expect(createSessionInstructionCalls).toBe(0);
+  });
+
+  it("propagates wallet confirmation RPC errors", async () => {
+    const pub = fakePasskeyPubkey();
+
+    await expect(
+      createPasskeyWalletWithSession({
+        sponsorshipRpc: makeSponsorshipRpc({
+          feePayer: SPONSOR,
+          walletSig: "w".repeat(64),
+          sessionSig: "s".repeat(64),
+        }),
+        solanaRpc: mockSolanaRpc({
+          signatureStatusError: new Error("rpc unavailable"),
+        }),
+        credentialId: new Uint8Array([1, 2, 3]),
+        publicKeyBytes: pub,
+        passkeySigner: makePasskeySigner(pub),
+        sessionDurationSlots: 1_000n,
+      }),
+    ).rejects.toThrow(/rpc unavailable/);
     expect(createSessionInstructionCalls).toBe(0);
   });
 
