@@ -1,5 +1,5 @@
 import { describe, it, expect, mock } from "bun:test";
-import { sha256 } from "@noble/hashes/sha256";
+import { sha256 } from "@noble/hashes/sha2";
 import { getWebAuthnPrefix } from "@swig-wallet/lib";
 
 import { passkeySignerToSigningFn } from "../../passkey/signing-fn";
