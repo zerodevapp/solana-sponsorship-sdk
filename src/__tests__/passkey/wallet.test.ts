@@ -1,0 +1,100 @@
+import { describe, it, expect } from "bun:test";
+import { address } from "@solana/kit";
+import { Actions, createSecp256r1SessionAuthorityInfo } from "@swig-wallet/lib";
+import { getCreateSwigInstruction, findSwigPda } from "@swig-wallet/kit";
+
+import { buildCreatePasskeyWalletTx } from "../../passkey/wallet";
+import { MAX_SESSION_SLOTS } from "../../passkey/constants";
+import {
+  mockSponsorshipRpc,
+  mockSolanaRpc,
+  fakePasskeyPubkey,
+  SWIG_PROGRAM_ID,
+  programIdOf,
+} from "./helpers";
+
+const SPONSOR = "FeePayer11111111111111111111111111111111111";
+
+describe("buildCreatePasskeyWalletTx", () => {
+  it("builds exactly one swig create instruction", async () => {
+    const result = await buildCreatePasskeyWalletTx({
+      sponsorshipRpc: mockSponsorshipRpc({ feePayer: SPONSOR }),
+      solanaRpc: mockSolanaRpc(),
+      passkeyPublicKeyBytes: fakePasskeyPubkey(),
+    });
+
+    expect(result.message.instructions).toHaveLength(1);
+    expect(programIdOf(result.message.instructions[0])).toBe(SWIG_PROGRAM_ID);
+  });
+
+  it("derives walletAddress from findSwigPda(walletId)", async () => {
+    const walletId = new Uint8Array(32).fill(7);
+    const result = await buildCreatePasskeyWalletTx({
+      sponsorshipRpc: mockSponsorshipRpc({ feePayer: SPONSOR }),
+      solanaRpc: mockSolanaRpc(),
+      passkeyPublicKeyBytes: fakePasskeyPubkey(),
+      walletId,
+    });
+
+    const expected = await findSwigPda(walletId);
+    expect(result.walletAddress).toBe(expected);
+    expect(result.walletId).toEqual(walletId);
+  });
+
+  it("uses a fresh random walletId per call when none provided", async () => {
+    const passkeyPublicKeyBytes = fakePasskeyPubkey();
+    const a = await buildCreatePasskeyWalletTx({
+      sponsorshipRpc: mockSponsorshipRpc({ feePayer: SPONSOR }),
+      solanaRpc: mockSolanaRpc(),
+      passkeyPublicKeyBytes,
+    });
+    const b = await buildCreatePasskeyWalletTx({
+      sponsorshipRpc: mockSponsorshipRpc({ feePayer: SPONSOR }),
+      solanaRpc: mockSolanaRpc(),
+      passkeyPublicKeyBytes,
+    });
+
+    expect(a.walletId).not.toEqual(b.walletId);
+    expect(a.walletAddress).not.toBe(b.walletAddress);
+  });
+
+  it("uses session-capable Secp256r1 root authority and sponsor as ix payer", async () => {
+    const walletId = new Uint8Array(32).fill(7);
+    const passkeyPub = fakePasskeyPubkey();
+
+    const expectedIx = await getCreateSwigInstruction({
+      payer: address(SPONSOR),
+      id: walletId,
+      actions: Actions.set().all().get(),
+      authorityInfo: createSecp256r1SessionAuthorityInfo(
+        passkeyPub,
+        MAX_SESSION_SLOTS,
+      ),
+    });
+
+    const result = await buildCreatePasskeyWalletTx({
+      sponsorshipRpc: mockSponsorshipRpc({ feePayer: SPONSOR }),
+      solanaRpc: mockSolanaRpc(),
+      passkeyPublicKeyBytes: passkeyPub,
+      walletId,
+    });
+
+    const builtIx = result.message.instructions[0];
+    expect(Array.from(builtIx.data as Uint8Array)).toEqual(
+      Array.from(expectedIx.data as Uint8Array),
+    );
+    expect(builtIx.accounts!.map((a) => a.address)).toEqual(
+      expectedIx.accounts!.map((a) => a.address),
+    );
+  });
+
+  it("rejects non-33-byte or wrong-prefix passkey pubkey bytes", async () => {
+    await expect(
+      buildCreatePasskeyWalletTx({
+        sponsorshipRpc: mockSponsorshipRpc({ feePayer: SPONSOR }),
+        solanaRpc: mockSolanaRpc(),
+        passkeyPublicKeyBytes: new Uint8Array(32),
+      }),
+    ).rejects.toThrow(/public key/i);
+  });
+});
