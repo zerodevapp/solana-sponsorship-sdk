@@ -8,7 +8,7 @@ import {
 
 const td = new TextDecoder();
 
-describe("buildClientDataJSON (Contract 1)", () => {
+describe("buildClientDataJSON", () => {
   it("emits a stable JSON byte sequence for a fixed challenge and origin", () => {
     // 32-byte challenge filled with 0xAB so the base64url encoding is deterministic.
     const challenge = new Uint8Array(32).fill(0xab);
@@ -41,7 +41,7 @@ describe("buildClientDataJSON (Contract 1)", () => {
   });
 });
 
-describe("buildAuthenticatorData (Contract 1)", () => {
+describe("buildAuthenticatorData", () => {
   it("returns sha256(rpId) || 0x05 || 0x00*4 with defaults (UV=true, counter=0)", () => {
     const out = buildAuthenticatorData({ rpId: "localhost" });
 

@@ -5,7 +5,7 @@ import { passkeySignerToSigningFn } from "../../passkey/signing-fn";
 import { createSoftwarePasskeySigner } from "../../passkey/testing";
 import { testPasskeyKeypair } from "./helpers";
 
-describe("software signer ↔ passkeySignerToSigningFn round-trip (A4)", () => {
+describe("software signer ↔ passkeySignerToSigningFn round-trip", () => {
   it("returns a SigningResult with the swig-required shape", async () => {
     const { privateKey } = testPasskeyKeypair(7);
     const signer = createSoftwarePasskeySigner({
