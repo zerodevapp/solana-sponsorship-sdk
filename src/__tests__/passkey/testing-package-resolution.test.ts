@@ -2,7 +2,7 @@ import { describe, it, expect } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-describe("./testing subpath export (A5)", () => {
+describe("./testing subpath export", () => {
   const pkgPath = join(__dirname, "..", "..", "..", "package.json");
   const pkg = JSON.parse(readFileSync(pkgPath, "utf8")) as {
     exports: Record<string, { types?: string; default?: string }>;

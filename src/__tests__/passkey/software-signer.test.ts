@@ -15,7 +15,7 @@ function bytesToBig(b: Uint8Array): bigint {
   return n;
 }
 
-describe("createSoftwarePasskeySigner — end-to-end signature shape (A3)", () => {
+describe("createSoftwarePasskeySigner — end-to-end signature shape", () => {
   const { publicKey, privateKey } = testPasskeyKeypair(7);
   const credentialId = new Uint8Array([1, 2, 3]);
   const rpId = "localhost";
@@ -70,11 +70,10 @@ describe("createSoftwarePasskeySigner — end-to-end signature shape (A3)", () =
     expect(Array.from(a.clientDataJSON)).toEqual(Array.from(b.clientDataJSON));
   });
 
-  it("matches the committed fixture vector (regression snapshot)", async () => {
+  it("matches the committed fixture vector", async () => {
     const signer = createSoftwarePasskeySigner({ privateKey, credentialId, rpId, origin });
     const result = await signer.sign(challenge);
 
-    // Fixture: bytes captured the first time A3 went green with the params above.
     // Stable because @noble/curves p256.sign is RFC 6979 (deterministic).
     expect(toHex(result.signature)).toBe(FIXTURE_SIGNATURE_HEX);
     expect(toHex(result.authenticatorData)).toBe(FIXTURE_AUTH_DATA_HEX);
@@ -88,9 +87,9 @@ function toHex(b: Uint8Array): string {
   return s;
 }
 
-// --- Fixture vectors (filled in after first green run; see A3 step in plan) ---
-// Inputs: testPasskeyKeypair(7), credentialId [1,2,3], rpId='localhost',
-//         origin='http://localhost:5173', challenge=Uint8Array(32) zeros.
+// Fixture vectors for the inputs:
+//   testPasskeyKeypair(7), credentialId [1,2,3], rpId='localhost',
+//   origin='http://localhost:5173', challenge=Uint8Array(32) zeros.
 const FIXTURE_CLIENT_DATA_JSON =
   '{"type":"webauthn.get","challenge":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","origin":"http://localhost:5173"}';
 const FIXTURE_AUTH_DATA_HEX =
