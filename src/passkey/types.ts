@@ -1,5 +1,6 @@
 import type {
   Address,
+  Commitment,
   compileTransaction,
   IInstruction,
   KeyPairSigner,
@@ -83,24 +84,24 @@ export type BuildSessionSignedTransactionParams = {
 export type CreatePasskeyWalletWithSessionParams = CreatePasskeyWalletParams & {
   passkeySigner: PasskeySigner;
   sessionDurationSlots: bigint;
-  walletConfirmation?: WalletConfirmationOptions;
+  walletConfirmation?: SignatureConfirmationOptions;
 };
 
-export type WalletConfirmationOptions = {
-  commitment?: "processed" | "confirmed" | "finalized";
+export type SignatureConfirmationOptions = {
+  commitment?: Commitment;
   maxAttempts?: number;
   intervalMs?: number;
   searchTransactionHistory?: boolean;
 };
 
-export type WalletConfirmationSettings = {
-  commitment: "processed" | "confirmed" | "finalized";
+export type SignatureConfirmationSettings = {
+  commitment: Commitment;
   maxAttempts: number;
   intervalMs: number;
   searchTransactionHistory: boolean;
 };
 
-export type WalletConfirmationResult =
+export type SignatureConfirmationResult =
   | { kind: "confirmed" }
   | { kind: "failed"; message: string }
   | { kind: "timeout"; message: string };

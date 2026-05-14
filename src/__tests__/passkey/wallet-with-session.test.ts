@@ -1,5 +1,5 @@
 import { describe, it, expect, mock, beforeEach } from "bun:test";
-import { address, type Address } from "@solana/kit";
+import { address, type Address, type Commitment } from "@solana/kit";
 
 // --- Upstream stubs (factory hoisted; call address() lazily) ----------
 type FakeSwig = {
@@ -91,7 +91,7 @@ function makeSponsorshipRpc(opts: {
 }
 
 function mockSolanaRpc(opts: {
-  signatureStatuses?: Array<null | { confirmationStatus: "processed" | "confirmed" | "finalized"; err: unknown }>;
+  signatureStatuses?: Array<null | { confirmationStatus: Commitment; err: unknown }>;
   signatureStatusError?: Error;
 } = {}) {
   const signatureStatuses = opts.signatureStatuses ?? [

@@ -1,24 +1,19 @@
 import {
+  commitmentComparator,
   type Rpc,
   type Signature,
   type SolanaRpcApi,
 } from "@solana/kit";
 
 import type {
-  WalletConfirmationOptions,
-  WalletConfirmationResult,
-  WalletConfirmationSettings,
+  SignatureConfirmationOptions,
+  SignatureConfirmationResult,
+  SignatureConfirmationSettings,
 } from "./types";
 
-const COMMITMENT_RANK = {
-  processed: 0,
-  confirmed: 1,
-  finalized: 2,
-} as const;
-
-export function resolveWalletConfirmationOptions(
-  options: WalletConfirmationOptions = {},
-): WalletConfirmationSettings {
+export function resolveSignatureConfirmationOptions(
+  options: SignatureConfirmationOptions = {},
+): SignatureConfirmationSettings {
   const settings = {
     commitment: options.commitment ?? "confirmed",
     maxAttempts: options.maxAttempts ?? 30,
@@ -39,8 +34,8 @@ export function resolveWalletConfirmationOptions(
 export async function waitForSignatureConfirmation(
   rpc: Rpc<SolanaRpcApi>,
   rawSignature: string,
-  options: WalletConfirmationSettings,
-): Promise<WalletConfirmationResult> {
+  options: SignatureConfirmationSettings,
+): Promise<SignatureConfirmationResult> {
   const { commitment, maxAttempts, intervalMs, searchTransactionHistory } =
     options;
 
@@ -61,7 +56,7 @@ export async function waitForSignatureConfirmation(
     }
     if (
       status?.confirmationStatus &&
-      COMMITMENT_RANK[status.confirmationStatus] >= COMMITMENT_RANK[commitment]
+      commitmentComparator(status.confirmationStatus, commitment) >= 0
     ) {
       return { kind: "confirmed" };
     }

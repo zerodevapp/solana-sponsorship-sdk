@@ -11,7 +11,7 @@ export type {
   PasskeyWallet,
   SessionKey,
   UpstreamSigningFn,
-  WalletConfirmationOptions,
+  SignatureConfirmationOptions,
   WebAuthnAssertion,
 } from "./types";
 export { createBrowserPasskeySigner } from "./signer";

@@ -12,7 +12,7 @@ import type { KitInstruction } from "@swig-wallet/lib";
 import { sponsorTransaction } from "../sponsorship";
 import { compileWithSponsor } from "./compile";
 import {
-  resolveWalletConfirmationOptions,
+  resolveSignatureConfirmationOptions,
   waitForSignatureConfirmation,
 } from "./confirmation";
 import { MAX_SESSION_SLOTS } from "./constants";
@@ -133,7 +133,7 @@ export async function buildSessionSignedTransaction(
 export async function createPasskeyWalletWithSession(
   params: CreatePasskeyWalletWithSessionParams,
 ): Promise<CreatePasskeyWalletWithSessionResult> {
-  const walletConfirmation = resolveWalletConfirmationOptions(
+  const walletConfirmation = resolveSignatureConfirmationOptions(
     params.walletConfirmation,
   );
 
