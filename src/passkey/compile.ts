@@ -8,18 +8,9 @@ import {
   pipe,
   setTransactionMessageFeePayerSigner,
   setTransactionMessageLifetimeUsingBlockhash,
-  type Address,
-  type KeyPairSigner,
   type Transaction,
 } from "@solana/kit";
-import type { KitInstruction } from "@swig-wallet/lib";
-
-export type CompileWithSponsorParams = {
-  feePayer: Address;
-  instructions: KitInstruction[];
-  latestBlockhash: { blockhash: string; lastValidBlockHeight: bigint };
-  extraSigner: KeyPairSigner | null;
-};
+import type { CompileWithSponsorParams } from "./types";
 
 export async function compileWithSponsor(
   params: CompileWithSponsorParams,

@@ -1,26 +1,13 @@
 import {
-  type Address,
-  type IInstruction,
-  type Rpc,
-  type SolanaRpcApi,
   type Transaction,
 } from "@solana/kit";
 import { fetchSwig, getSignInstructions } from "@swig-wallet/kit";
 import type { KitInstruction } from "@swig-wallet/lib";
 
-import type { SponsorshipRpc } from "../sponsorship";
 import { compileWithSponsor } from "./compile";
 import { requirePasskeyRoleId } from "./role";
 import { passkeySignerToSigningFn } from "./signing-fn";
-import type { PasskeySigner } from "./types";
-
-export type BuildPasskeySignedTransactionParams = {
-  wallet: Address;
-  signer: PasskeySigner;
-  sponsorshipRpc: SponsorshipRpc;
-  solanaRpc: Rpc<SolanaRpcApi>;
-  innerInstructions: IInstruction[];
-};
+import type { BuildPasskeySignedTransactionParams } from "./types";
 
 export async function buildPasskeySignedTransaction(
   params: BuildPasskeySignedTransactionParams,

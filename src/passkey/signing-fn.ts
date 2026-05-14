@@ -1,9 +1,7 @@
 import { sha256 } from "@noble/hashes/sha2";
 import { getWebAuthnPrefix, type SigningResult } from "@swig-wallet/lib";
 
-import type { PasskeySigner } from "./types";
-
-export type UpstreamSigningFn = (message: Uint8Array) => Promise<SigningResult>;
+import type { PasskeySigner, UpstreamSigningFn } from "./types";
 
 export function passkeySignerToSigningFn(
   signer: PasskeySigner,

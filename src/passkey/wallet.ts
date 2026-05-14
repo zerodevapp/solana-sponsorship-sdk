@@ -7,9 +7,6 @@ import {
   pipe,
   setTransactionMessageFeePayerSigner,
   setTransactionMessageLifetimeUsingBlockhash,
-  type Address,
-  type Rpc,
-  type SolanaRpcApi,
 } from "@solana/kit";
 import { findSwigPda, getCreateSwigInstruction } from "@swig-wallet/kit";
 import {
@@ -20,20 +17,12 @@ import {
 import type { SponsorshipRpc } from "../sponsorship";
 import { sponsorTransaction } from "../sponsorship";
 import { MAX_SESSION_SLOTS } from "./constants";
-import type { PasskeyWallet } from "./types";
-
-export type BuildCreatePasskeyWalletTxParams = {
-  sponsorshipRpc: SponsorshipRpc;
-  solanaRpc: Rpc<SolanaRpcApi>;
-  passkeyPublicKeyBytes: Uint8Array;
-  walletId?: Uint8Array;
-};
-
-export type BuildCreatePasskeyWalletTxResult = {
-  message: Awaited<ReturnType<typeof composeCreateMessage>>;
-  walletAddress: Address;
-  walletId: Uint8Array;
-};
+import type {
+  BuildCreatePasskeyWalletTxParams,
+  BuildCreatePasskeyWalletTxResult,
+  CreatePasskeyWalletParams,
+  PasskeyWallet,
+} from "./types";
 
 export async function buildCreatePasskeyWalletTx(
   params: BuildCreatePasskeyWalletTxParams,
@@ -69,14 +58,6 @@ export async function buildCreatePasskeyWalletTx(
 
   return { message, walletAddress, walletId };
 }
-
-export type CreatePasskeyWalletParams = {
-  sponsorshipRpc: SponsorshipRpc;
-  solanaRpc: Rpc<SolanaRpcApi>;
-  credentialId: Uint8Array;
-  publicKeyBytes: Uint8Array;
-  walletId?: Uint8Array;
-};
 
 export async function createPasskeyWallet(
   params: CreatePasskeyWalletParams,

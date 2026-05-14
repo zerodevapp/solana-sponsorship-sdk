@@ -1,7 +1,5 @@
 import {
   generateKeyPairSigner,
-  type Address,
-  type IInstruction,
   type Rpc,
   type Signature,
   type SolanaRpcApi,
@@ -14,30 +12,27 @@ import {
 } from "@swig-wallet/kit";
 import type { KitInstruction } from "@swig-wallet/lib";
 
-import type { SponsorshipRpc } from "../sponsorship";
 import { sponsorTransaction } from "../sponsorship";
 import { compileWithSponsor } from "./compile";
 import { MAX_SESSION_SLOTS } from "./constants";
 import { SessionBootstrapError, SessionExpiredError } from "./errors";
 import { requirePasskeyRoleId } from "./role";
 import { passkeySignerToSigningFn } from "./signing-fn";
-import type { PasskeySigner, PasskeyWallet, SessionKey } from "./types";
-import {
-  createPasskeyWallet,
-  type CreatePasskeyWalletParams,
-} from "./wallet";
+import type {
+  BuildSessionSignedTransactionParams,
+  CreatePasskeyWalletWithSessionParams,
+  CreatePasskeyWalletWithSessionResult,
+  CreateSessionKeyParams,
+  SessionKey,
+  WalletConfirmationOptions,
+  WalletConfirmationResult,
+  WalletConfirmationSettings,
+} from "./types";
+import { createPasskeyWallet } from "./wallet";
 
 // =========================================================================
 // createSessionKey
 // =========================================================================
-
-export type CreateSessionKeyParams = {
-  wallet: Address;
-  passkeySigner: PasskeySigner;
-  durationSlots: bigint;
-  sponsorshipRpc: SponsorshipRpc;
-  solanaRpc: Rpc<SolanaRpcApi>;
-};
 
 export async function createSessionKey(
   params: CreateSessionKeyParams,
@@ -98,14 +93,6 @@ export async function createSessionKey(
 // buildSessionSignedTransaction
 // =========================================================================
 
-export type BuildSessionSignedTransactionParams = {
-  wallet: Address;
-  session: SessionKey;
-  innerInstructions: IInstruction[];
-  sponsorshipRpc: SponsorshipRpc;
-  solanaRpc: Rpc<SolanaRpcApi>;
-};
-
 export async function buildSessionSignedTransaction(
   params: BuildSessionSignedTransactionParams,
 ): Promise<Transaction> {
@@ -144,44 +131,6 @@ export async function buildSessionSignedTransaction(
 // =========================================================================
 // createPasskeyWalletWithSession (convenience orchestration)
 // =========================================================================
-
-export type CreatePasskeyWalletWithSessionParams = CreatePasskeyWalletParams & {
-  passkeySigner: PasskeySigner;
-  sessionDurationSlots: bigint;
-  walletConfirmation?: WalletConfirmationOptions;
-};
-
-export type WalletConfirmationOptions = {
-  commitment?: "processed" | "confirmed" | "finalized";
-  maxAttempts?: number;
-  intervalMs?: number;
-  searchTransactionHistory?: boolean;
-};
-
-type WalletConfirmationSettings = {
-  commitment: "processed" | "confirmed" | "finalized";
-  maxAttempts: number;
-  intervalMs: number;
-  searchTransactionHistory: boolean;
-};
-
-type WalletConfirmationResult =
-  | { kind: "confirmed" }
-  | { kind: "failed"; message: string }
-  | { kind: "timeout"; message: string };
-
-export type CreatePasskeyWalletWithSessionResult =
-  | {
-      wallet: PasskeyWallet;
-      walletSignature: string;
-      session: SessionKey;
-      sessionSignature: string;
-    }
-  | {
-      wallet: PasskeyWallet;
-      walletSignature: string;
-      sessionError: SessionBootstrapError;
-    };
 
 export async function createPasskeyWalletWithSession(
   params: CreatePasskeyWalletWithSessionParams,
@@ -322,4 +271,3 @@ function formatRpcValue(value: unknown): string {
     typeof v === "bigint" ? v.toString() : v,
   ) ?? String(value);
 }
-
