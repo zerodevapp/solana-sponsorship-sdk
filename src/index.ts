@@ -16,3 +16,10 @@ export {
 } from './sponsorship'
 
 export * as passkey from './passkey'
+
+export {
+    coseToCompressedP256,
+    spkiToCompressedP256,
+    extractCompressedP256,
+    type PublicKeyCredentialLike
+} from './passkey'
