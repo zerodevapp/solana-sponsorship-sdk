@@ -1,5 +1,10 @@
 import { describe, it, expect, mock, beforeEach } from "bun:test";
-import { address, type Address, type Commitment } from "@solana/kit";
+import {
+  address,
+  getAddressDecoder,
+  type Address,
+  type Commitment,
+} from "@solana/kit";
 
 // --- Upstream stubs (factory hoisted; call address() lazily) ----------
 type FakeSwig = {
@@ -23,12 +28,13 @@ mock.module("@swig-wallet/kit", () => {
     },
     fetchSwig: async () => stubSwig,
     findSwigPda: async (walletId: Uint8Array) => {
-      // Deterministic stub: derive a fake address from the first 4 bytes of walletId.
-      const seed = Array.from(walletId.slice(0, 8))
-        .map((b) => b.toString(16).padStart(2, "0"))
-        .join("");
-      void seed;
-      return address("WaLLet1111111111111111111111111111111111111");
+      // Deterministic stub: base58-encode the walletId so different inputs
+      // yield different addresses. Note: bun's mock.module is global, so this
+      // mock leaks across test files — keeping it input-sensitive avoids
+      // breaking wallet.test.ts's "fresh random walletId" assertion.
+      const bytes = new Uint8Array(32);
+      bytes.set(walletId.subarray(0, 32));
+      return getAddressDecoder().decode(bytes);
     },
     getCreateSwigInstruction: async () => ({
       programAddress: address(
