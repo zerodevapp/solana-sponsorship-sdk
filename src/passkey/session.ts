@@ -1,16 +1,7 @@
 import {
-  appendTransactionMessageInstructions,
-  blockhash,
-  compileTransaction,
-  createNoopSigner,
-  createTransactionMessage,
   generateKeyPairSigner,
-  pipe,
-  setTransactionMessageFeePayerSigner,
-  setTransactionMessageLifetimeUsingBlockhash,
   type Address,
   type IInstruction,
-  type KeyPairSigner,
   type Rpc,
   type Signature,
   type SolanaRpcApi,
@@ -25,6 +16,7 @@ import type { KitInstruction } from "@swig-wallet/lib";
 
 import type { SponsorshipRpc } from "../sponsorship";
 import { sponsorTransaction } from "../sponsorship";
+import { compileWithSponsor } from "./compile";
 import { MAX_SESSION_SLOTS } from "./constants";
 import { SessionBootstrapError, SessionExpiredError } from "./errors";
 import { requirePasskeyRoleId } from "./role";
@@ -82,7 +74,7 @@ export async function createSessionKey(
   );
 
   const transaction = await compileWithSponsor({
-    sponsorshipRpc: params.sponsorshipRpc,
+    feePayer: sponsor,
     instructions: sessionIxs,
     latestBlockhash: latest,
     extraSigner: null,
@@ -142,7 +134,7 @@ export async function buildSessionSignedTransaction(
   );
 
   return compileWithSponsor({
-    sponsorshipRpc: params.sponsorshipRpc,
+    feePayer: sponsor,
     instructions: swigIxs,
     latestBlockhash: latest,
     extraSigner: params.session.signer,
@@ -331,39 +323,3 @@ function formatRpcValue(value: unknown): string {
   ) ?? String(value);
 }
 
-// =========================================================================
-// Helpers
-// =========================================================================
-
-async function compileWithSponsor(args: {
-  sponsorshipRpc: SponsorshipRpc;
-  instructions: KitInstruction[];
-  latestBlockhash: { blockhash: string; lastValidBlockHeight: bigint };
-  extraSigner: KeyPairSigner | null;
-}): Promise<Transaction> {
-  const sponsorAddress = await args.sponsorshipRpc.getFeePayer().send();
-  const sponsorSigner = createNoopSigner(sponsorAddress);
-
-  const message = pipe(
-    createTransactionMessage({ version: 0 }),
-    (m) => setTransactionMessageFeePayerSigner(sponsorSigner, m),
-    (m) => appendTransactionMessageInstructions(args.instructions, m),
-    (m) =>
-      setTransactionMessageLifetimeUsingBlockhash(
-        {
-          blockhash: blockhash(args.latestBlockhash.blockhash),
-          lastValidBlockHeight: args.latestBlockhash.lastValidBlockHeight,
-        },
-        m,
-      ),
-  );
-
-  const compiled = compileTransaction(message);
-  if (!args.extraSigner) return compiled;
-
-  const [sigDict] = await args.extraSigner.signTransactions([compiled]);
-  return {
-    ...compiled,
-    signatures: { ...compiled.signatures, ...sigDict },
-  };
-}
