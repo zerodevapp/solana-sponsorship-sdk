@@ -5,7 +5,6 @@ import {
   createNoopSigner,
   createTransactionMessage,
   generateKeyPairSigner,
-  getAddressEncoder,
   pipe,
   setTransactionMessageFeePayerSigner,
   setTransactionMessageLifetimeUsingBlockhash,
@@ -13,6 +12,7 @@ import {
   type IInstruction,
   type KeyPairSigner,
   type Rpc,
+  type Signature,
   type SolanaRpcApi,
   type Transaction,
 } from "@solana/kit";
@@ -35,6 +35,15 @@ import {
 
 export class SessionExpiredError extends Error {
   readonly name = "SessionExpiredError";
+
+  constructor(
+    readonly currentSlot: bigint,
+    readonly expiresAtSlot: bigint,
+  ) {
+    super(
+      `session expired: currentSlot=${currentSlot} >= expiresAtSlot=${expiresAtSlot}`,
+    );
+  }
 }
 
 export class SessionBootstrapError extends Error {
@@ -137,22 +146,16 @@ export async function buildSessionSignedTransaction(
   const currentSlot = await params.solanaRpc.getSlot().send();
 
   if (currentSlot >= params.session.expiresAtSlot) {
-    throw new SessionExpiredError(
-      `session expired: currentSlot=${currentSlot} >= expiresAtSlot=${params.session.expiresAtSlot}`,
-    );
+    throw new SessionExpiredError(currentSlot, params.session.expiresAtSlot);
   }
 
   const swig = await fetchSwig(params.solanaRpc, params.wallet);
-  const sessionAddressBytes = new Uint8Array(
-    getAddressEncoder().encode(params.session.signer.address),
-  );
-  const roles = swig.findRolesByAuthorityAddress(sessionAddressBytes);
-  if (roles.length === 0) {
+  const role = swig.findRoleBySessionKey(params.session.signer.address);
+  if (!role) {
     throw new Error(
       `no session role found for ${params.session.signer.address} on swig ${params.wallet}`,
     );
   }
-  const role = roles[0];
 
   const swigIxs = await getSignInstructions(
     swig,
@@ -177,7 +180,27 @@ export async function buildSessionSignedTransaction(
 export type CreatePasskeyWalletWithSessionParams = CreatePasskeyWalletParams & {
   passkeySigner: PasskeySigner;
   sessionDurationSlots: bigint;
+  walletConfirmation?: WalletConfirmationOptions;
 };
+
+export type WalletConfirmationOptions = {
+  commitment?: "processed" | "confirmed" | "finalized";
+  maxAttempts?: number;
+  intervalMs?: number;
+  searchTransactionHistory?: boolean;
+};
+
+type WalletConfirmationSettings = {
+  commitment: "processed" | "confirmed" | "finalized";
+  maxAttempts: number;
+  intervalMs: number;
+  searchTransactionHistory: boolean;
+};
+
+type WalletConfirmationResult =
+  | { kind: "confirmed" }
+  | { kind: "failed"; message: string }
+  | { kind: "timeout"; message: string };
 
 export type CreatePasskeyWalletWithSessionResult =
   | {
@@ -195,6 +218,10 @@ export type CreatePasskeyWalletWithSessionResult =
 export async function createPasskeyWalletWithSession(
   params: CreatePasskeyWalletWithSessionParams,
 ): Promise<CreatePasskeyWalletWithSessionResult> {
+  const walletConfirmation = resolveWalletConfirmationOptions(
+    params.walletConfirmation,
+  );
+
   // Step 1: wallet creation. Errors here propagate — there's nothing to keep.
   const { wallet, signature: walletSignature } = await createPasskeyWallet({
     sponsorshipRpc: params.sponsorshipRpc,
@@ -203,6 +230,34 @@ export async function createPasskeyWalletWithSession(
     publicKeyBytes: params.publicKeyBytes,
     walletId: params.walletId,
   });
+
+  let confirmation: WalletConfirmationResult;
+  try {
+    confirmation = await waitForSignatureConfirmation(
+      params.solanaRpc,
+      walletSignature,
+      walletConfirmation,
+    );
+  } catch (e) {
+    confirmation = {
+      kind: "timeout",
+      message: e instanceof Error ? e.message : String(e),
+    };
+  }
+
+  if (confirmation.kind === "failed") {
+    throw new Error(confirmation.message);
+  }
+  if (confirmation.kind === "timeout") {
+    return {
+      wallet,
+      walletSignature,
+      sessionError: new SessionBootstrapError(
+        `session bootstrap failed: wallet creation confirmation did not complete: ${confirmation.message}`,
+        confirmation,
+      ),
+    };
+  }
 
   // Step 2: session creation. If this fails the wallet is still good — caller
   // keeps the wallet and can retry session creation later.
@@ -230,6 +285,82 @@ export async function createPasskeyWalletWithSession(
       ),
     };
   }
+}
+
+const COMMITMENT_RANK = {
+  processed: 0,
+  confirmed: 1,
+  finalized: 2,
+} as const;
+
+function resolveWalletConfirmationOptions(
+  options: WalletConfirmationOptions = {},
+): WalletConfirmationSettings {
+  const settings = {
+    commitment: options.commitment ?? "confirmed",
+    maxAttempts: options.maxAttempts ?? 30,
+    intervalMs: options.intervalMs ?? 1_000,
+    searchTransactionHistory: options.searchTransactionHistory ?? true,
+  };
+
+  if (settings.maxAttempts < 1) {
+    throw new RangeError("walletConfirmation.maxAttempts must be at least 1");
+  }
+  if (settings.intervalMs < 0) {
+    throw new RangeError("walletConfirmation.intervalMs must be non-negative");
+  }
+
+  return settings;
+}
+
+async function waitForSignatureConfirmation(
+  rpc: Rpc<SolanaRpcApi>,
+  rawSignature: string,
+  options: WalletConfirmationSettings,
+): Promise<WalletConfirmationResult> {
+  const { commitment, maxAttempts, intervalMs, searchTransactionHistory } =
+    options;
+
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const { value } = await rpc
+      .getSignatureStatuses(
+        [rawSignature as Signature],
+        { searchTransactionHistory },
+      )
+      .send();
+    const status = value[0];
+
+    if (status?.err) {
+      return {
+        kind: "failed",
+        message: `wallet creation transaction failed: ${formatRpcValue(status.err)}`,
+      };
+    }
+    if (status?.confirmationStatus &&
+      COMMITMENT_RANK[status.confirmationStatus] >= COMMITMENT_RANK[commitment]
+    ) {
+      return { kind: "confirmed" };
+    }
+
+    if (attempt < maxAttempts - 1) {
+      await sleep(intervalMs);
+    }
+  }
+
+  return {
+    kind: "timeout",
+    message: `wallet creation transaction ${rawSignature} was not ${commitment} after ${maxAttempts} status checks`,
+  };
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function formatRpcValue(value: unknown): string {
+  return JSON.stringify(value, (_key, v) =>
+    typeof v === "bigint" ? v.toString() : v,
+  ) ?? String(value);
 }
 
 // =========================================================================
@@ -268,4 +399,3 @@ async function compileWithSponsor(args: {
     signatures: { ...compiled.signatures, ...sigDict },
   };
 }
-

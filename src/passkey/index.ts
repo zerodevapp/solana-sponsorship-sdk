@@ -29,4 +29,5 @@ export type {
   CreatePasskeyWalletWithSessionParams,
   CreatePasskeyWalletWithSessionResult,
   CreateSessionKeyParams,
+  WalletConfirmationOptions,
 } from "./session";

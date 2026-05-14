@@ -145,15 +145,20 @@ describe("buildSessionSignedTransaction", () => {
   it("throws SessionExpiredError when currentSlot >= expiresAtSlot", async () => {
     const session = await makeSession({ expiresAtSlot: 100n });
 
-    await expect(
+    const promise =
       buildSessionSignedTransaction({
         wallet: WALLET,
         session,
         sponsorshipRpc: makeSponsorshipRpc({ feePayer: SPONSOR }),
         solanaRpc: mockSolanaRpc({ slot: 100n }),
         innerInstructions: [],
-      }),
-    ).rejects.toBeInstanceOf(SessionExpiredError);
+      });
+
+    await expect(promise).rejects.toBeInstanceOf(SessionExpiredError);
+    await expect(promise).rejects.toMatchObject({
+      currentSlot: 100n,
+      expiresAtSlot: 100n,
+    });
   });
 
   it("does not invoke the passkey signer (session path bypasses passkey)", async () => {
@@ -198,6 +203,27 @@ describe("buildSessionSignedTransaction", () => {
     expect(options.payer).toBe(SPONSOR);
     expect(options.signingFn).toBeUndefined();
     expect(options.currentSlot).toBeUndefined();
+  });
+
+  it("finds the role through Swig's session-key lookup", async () => {
+    const session = await makeSession({ expiresAtSlot: 5_000n });
+    stubSwig = {
+      findRolesByAuthorityAddress: () => [],
+      findRoleBySessionKey: (sessionKey) => (
+        sessionKey === session.signer.address ? { id: 9 } : null
+      ),
+    };
+
+    await buildSessionSignedTransaction({
+      wallet: WALLET,
+      session,
+      sponsorshipRpc: makeSponsorshipRpc({ feePayer: SPONSOR }),
+      solanaRpc: mockSolanaRpc({ slot: 100n }),
+      innerInstructions: [],
+    });
+
+    const [, roleId] = getSignInstructionsArgs as [unknown, number];
+    expect(roleId).toBe(9);
   });
 
   it("returns a compiled transaction with the session signer's signature filled in", async () => {
