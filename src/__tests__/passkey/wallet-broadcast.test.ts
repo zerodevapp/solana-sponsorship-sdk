@@ -3,7 +3,7 @@ import { address, type Address } from "@solana/kit";
 import { findSwigPda } from "@swig-wallet/kit";
 
 import { createPasskeyWallet } from "../../passkey/wallet";
-import { fakePasskeyPubkey } from "./helpers";
+import { testPasskeyKeypair } from "./helpers";
 import type { SponsorshipRpc } from "../../sponsorship";
 
 const SPONSOR = "FeePayer11111111111111111111111111111111111";
@@ -46,7 +46,7 @@ function mockSolanaRpc() {
 describe("createPasskeyWallet", () => {
   it("returns wallet metadata with credential, pubkey, and swig PDA", async () => {
     const credentialId = new Uint8Array([1, 2, 3, 4]);
-    const publicKeyBytes = fakePasskeyPubkey();
+    const publicKeyBytes = testPasskeyKeypair().publicKey;
     const walletId = new Uint8Array(32).fill(7);
 
     const result = await createPasskeyWallet({
@@ -73,7 +73,7 @@ describe("createPasskeyWallet", () => {
       }),
       solanaRpc: mockSolanaRpc(),
       credentialId: new Uint8Array([1]),
-      publicKeyBytes: fakePasskeyPubkey(),
+      publicKeyBytes: testPasskeyKeypair().publicKey,
     });
 
     expect(result.signature).toBe("abcd".repeat(16));
@@ -91,7 +91,7 @@ describe("createPasskeyWallet", () => {
       }),
       solanaRpc: mockSolanaRpc(),
       credentialId: new Uint8Array([1]),
-      publicKeyBytes: fakePasskeyPubkey(),
+      publicKeyBytes: testPasskeyKeypair().publicKey,
     });
 
     expect(Array.isArray(captured)).toBe(true);

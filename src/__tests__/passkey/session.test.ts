@@ -84,7 +84,7 @@ import {
   createSessionKey,
 } from "../../passkey/session";
 import { SessionExpiredError } from "../../passkey/errors";
-import { fakePasskeyPubkey, mockSolanaRpc } from "./helpers";
+import { testPasskeyKeypair, mockSolanaRpc } from "./helpers";
 import type { SponsorshipRpc } from "../../sponsorship";
 
 const SPONSOR = "FeePayer11111111111111111111111111111111111";
@@ -163,7 +163,7 @@ describe("buildSessionSignedTransaction", () => {
 
   it("does not invoke the passkey signer (session path bypasses passkey)", async () => {
     const session = await makeSession({ expiresAtSlot: 5_000n });
-    const passkeySigner = makePasskeySigner(fakePasskeyPubkey());
+    const passkeySigner = makePasskeySigner(testPasskeyKeypair().publicKey);
 
     await buildSessionSignedTransaction({
       wallet: WALLET,
@@ -270,7 +270,7 @@ describe("createSessionKey", () => {
   });
 
   it("generates a fresh ed25519 session keypair per call", async () => {
-    const passkeyPub = fakePasskeyPubkey();
+    const passkeyPub = testPasskeyKeypair().publicKey;
 
     const a = await createSessionKey({
       wallet: WALLET,
@@ -293,7 +293,7 @@ describe("createSessionKey", () => {
   it("sets expiresAtSlot = currentSlot + durationSlots", async () => {
     const result = await createSessionKey({
       wallet: WALLET,
-      passkeySigner: makePasskeySigner(fakePasskeyPubkey()),
+      passkeySigner: makePasskeySigner(testPasskeyKeypair().publicKey),
       durationSlots: 1_000n,
       sponsorshipRpc: makeSponsorshipRpc({ feePayer: SPONSOR }),
       solanaRpc: mockSolanaRpc({ slot: 100n }),
@@ -309,7 +309,7 @@ describe("createSessionKey", () => {
 
     const result = await createSessionKey({
       wallet: WALLET,
-      passkeySigner: makePasskeySigner(fakePasskeyPubkey()),
+      passkeySigner: makePasskeySigner(testPasskeyKeypair().publicKey),
       durationSlots: 1_500n,
       sponsorshipRpc: makeSponsorshipRpc({ feePayer: SPONSOR }),
       solanaRpc: mockSolanaRpc({ slot: 100n }),
@@ -334,7 +334,7 @@ describe("createSessionKey", () => {
   it("returns the sponsor's signature", async () => {
     const result = await createSessionKey({
       wallet: WALLET,
-      passkeySigner: makePasskeySigner(fakePasskeyPubkey()),
+      passkeySigner: makePasskeySigner(testPasskeyKeypair().publicKey),
       durationSlots: 1_000n,
       sponsorshipRpc: makeSponsorshipRpc({
         feePayer: SPONSOR,
@@ -349,7 +349,7 @@ describe("createSessionKey", () => {
     await expect(
       createSessionKey({
         wallet: WALLET,
-        passkeySigner: makePasskeySigner(fakePasskeyPubkey()),
+        passkeySigner: makePasskeySigner(testPasskeyKeypair().publicKey),
         durationSlots: 999_999_999n,
         sponsorshipRpc: makeSponsorshipRpc({ feePayer: SPONSOR }),
         solanaRpc: mockSolanaRpc({ slot: 100n }),
@@ -365,7 +365,7 @@ describe("createSessionKey", () => {
     await expect(
       createSessionKey({
         wallet: WALLET,
-        passkeySigner: makePasskeySigner(fakePasskeyPubkey()),
+        passkeySigner: makePasskeySigner(testPasskeyKeypair().publicKey),
         durationSlots: 1_000n,
         sponsorshipRpc: makeSponsorshipRpc({ feePayer: SPONSOR }),
         solanaRpc: mockSolanaRpc({ slot: 100n }),

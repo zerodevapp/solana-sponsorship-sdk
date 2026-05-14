@@ -8,7 +8,7 @@ import { MAX_SESSION_SLOTS } from "../../passkey/constants";
 import {
   mockSponsorshipRpc,
   mockSolanaRpc,
-  fakePasskeyPubkey,
+  testPasskeyKeypair,
   SWIG_PROGRAM_ID,
   programIdOf,
 } from "./helpers";
@@ -20,7 +20,7 @@ describe("buildCreatePasskeyWalletTx", () => {
     const result = await buildCreatePasskeyWalletTx({
       sponsorshipRpc: mockSponsorshipRpc({ feePayer: SPONSOR }),
       solanaRpc: mockSolanaRpc(),
-      passkeyPublicKeyBytes: fakePasskeyPubkey(),
+      passkeyPublicKeyBytes: testPasskeyKeypair().publicKey,
     });
 
     expect(result.message.instructions).toHaveLength(1);
@@ -32,7 +32,7 @@ describe("buildCreatePasskeyWalletTx", () => {
     const result = await buildCreatePasskeyWalletTx({
       sponsorshipRpc: mockSponsorshipRpc({ feePayer: SPONSOR }),
       solanaRpc: mockSolanaRpc(),
-      passkeyPublicKeyBytes: fakePasskeyPubkey(),
+      passkeyPublicKeyBytes: testPasskeyKeypair().publicKey,
       walletId,
     });
 
@@ -42,7 +42,7 @@ describe("buildCreatePasskeyWalletTx", () => {
   });
 
   it("uses a fresh random walletId per call when none provided", async () => {
-    const passkeyPublicKeyBytes = fakePasskeyPubkey();
+    const passkeyPublicKeyBytes = testPasskeyKeypair().publicKey;
     const a = await buildCreatePasskeyWalletTx({
       sponsorshipRpc: mockSponsorshipRpc({ feePayer: SPONSOR }),
       solanaRpc: mockSolanaRpc(),
@@ -60,7 +60,7 @@ describe("buildCreatePasskeyWalletTx", () => {
 
   it("uses session-capable Secp256r1 root authority and sponsor as ix payer", async () => {
     const walletId = new Uint8Array(32).fill(7);
-    const passkeyPub = fakePasskeyPubkey();
+    const passkeyPub = testPasskeyKeypair().publicKey;
 
     const expectedIx = await getCreateSwigInstruction({
       payer: address(SPONSOR),

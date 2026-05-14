@@ -9,18 +9,17 @@ export const SWIG_PROGRAM_ID = address(
 );
 export const SYSTEM_PROGRAM_ID = address("11111111111111111111111111111111");
 
-export function fakePasskeyPubkey(seed = 7): Uint8Array {
-  const sk = new Uint8Array(32);
-  sk.fill(seed);
-  sk[0] = 1;
-  return p256.getPublicKey(sk, true);
-}
-
-export function fakePasskeyPrivateKey(seed = 7): Uint8Array {
-  const sk = new Uint8Array(32);
-  sk.fill(seed);
-  sk[0] = 1;
-  return sk;
+export function testPasskeyKeypair(seed = 7): {
+  publicKey: Uint8Array;
+  privateKey: Uint8Array;
+} {
+  const privateKey = new Uint8Array(32);
+  privateKey.fill(seed);
+  privateKey[0] = 1;
+  return {
+    publicKey: p256.getPublicKey(privateKey, true),
+    privateKey,
+  };
 }
 
 export function mockSponsorshipRpc(opts: { feePayer: string }) {

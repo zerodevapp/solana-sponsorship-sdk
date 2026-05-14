@@ -63,7 +63,7 @@ import {
   createPasskeyWalletWithSession,
 } from "../../passkey/session";
 import { SessionBootstrapError } from "../../passkey/errors";
-import { fakePasskeyPubkey } from "./helpers";
+import { testPasskeyKeypair } from "./helpers";
 import type { SponsorshipRpc } from "../../sponsorship";
 
 const SPONSOR = "FeePayer11111111111111111111111111111111111";
@@ -175,8 +175,8 @@ describe("createPasskeyWalletWithSession", () => {
         sponsorshipRpc,
         solanaRpc: mockSolanaRpc(),
         credentialId: new Uint8Array([1]),
-        publicKeyBytes: fakePasskeyPubkey(),
-        passkeySigner: makePasskeySigner(fakePasskeyPubkey()),
+        publicKeyBytes: testPasskeyKeypair().publicKey,
+        passkeySigner: makePasskeySigner(testPasskeyKeypair().publicKey),
         sessionDurationSlots: 1_000n,
         walletConfirmation: { maxAttempts: 0 },
       }),
@@ -185,7 +185,7 @@ describe("createPasskeyWalletWithSession", () => {
   });
 
   it("happy path: returns wallet + both signatures + session", async () => {
-    const pub = fakePasskeyPubkey();
+    const pub = testPasskeyKeypair().publicKey;
     const result = await createPasskeyWalletWithSession({
       sponsorshipRpc: makeSponsorshipRpc({
         feePayer: SPONSOR,
@@ -208,7 +208,7 @@ describe("createPasskeyWalletWithSession", () => {
   });
 
   it("waits for wallet creation confirmation before creating the session", async () => {
-    const pub = fakePasskeyPubkey();
+    const pub = testPasskeyKeypair().publicKey;
     walletConfirmed = false;
     sessionCreationRequiresConfirmedWallet = true;
     const solanaRpc = mockSolanaRpc({
@@ -238,7 +238,7 @@ describe("createPasskeyWalletWithSession", () => {
   });
 
   it("returns wallet plus sessionError when wallet confirmation remains unknown", async () => {
-    const pub = fakePasskeyPubkey();
+    const pub = testPasskeyKeypair().publicKey;
     const result = await createPasskeyWalletWithSession({
       sponsorshipRpc: makeSponsorshipRpc({
         feePayer: SPONSOR,
@@ -262,7 +262,7 @@ describe("createPasskeyWalletWithSession", () => {
   });
 
   it("propagates wallet confirmation RPC errors", async () => {
-    const pub = fakePasskeyPubkey();
+    const pub = testPasskeyKeypair().publicKey;
 
     await expect(
       createPasskeyWalletWithSession({
@@ -284,7 +284,7 @@ describe("createPasskeyWalletWithSession", () => {
   });
 
   it("propagates explicit wallet creation transaction failures", async () => {
-    const pub = fakePasskeyPubkey();
+    const pub = testPasskeyKeypair().publicKey;
 
     await expect(
       createPasskeyWalletWithSession({
@@ -312,7 +312,7 @@ describe("createPasskeyWalletWithSession", () => {
 
   it("partial-success: wallet succeeds but session fails -> returns wallet + sessionError", async () => {
     sessionCreationShouldFail = true;
-    const pub = fakePasskeyPubkey();
+    const pub = testPasskeyKeypair().publicKey;
 
     const result = await createPasskeyWalletWithSession({
       sponsorshipRpc: makeSponsorshipRpc({
@@ -349,8 +349,8 @@ describe("createPasskeyWalletWithSession", () => {
         sponsorshipRpc: failingSponsorRpc,
         solanaRpc: mockSolanaRpc(),
         credentialId: new Uint8Array([1]),
-        publicKeyBytes: fakePasskeyPubkey(),
-        passkeySigner: makePasskeySigner(fakePasskeyPubkey()),
+        publicKeyBytes: testPasskeyKeypair().publicKey,
+        passkeySigner: makePasskeySigner(testPasskeyKeypair().publicKey),
         sessionDurationSlots: 1_000n,
       }),
     ).rejects.toThrow(/simulated wallet creation/);

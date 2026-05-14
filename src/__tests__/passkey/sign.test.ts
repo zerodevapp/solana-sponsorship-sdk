@@ -40,7 +40,7 @@ mock.module("@swig-wallet/kit", () => {
 });
 
 import { buildPasskeySignedTransaction } from "../../passkey/sign";
-import { fakePasskeyPubkey, mockSolanaRpc, mockSponsorshipRpc } from "./helpers";
+import { testPasskeyKeypair, mockSolanaRpc, mockSponsorshipRpc } from "./helpers";
 
 const SPONSOR = "FeePayer11111111111111111111111111111111111";
 const WALLET = address("So11111111111111111111111111111111111111112");
@@ -77,7 +77,7 @@ describe("buildPasskeySignedTransaction", () => {
   });
 
   it("calls upstream getSignInstructions with sponsor as payer and currentSlot from RPC", async () => {
-    const passkeyPub = fakePasskeyPubkey();
+    const passkeyPub = testPasskeyKeypair().publicKey;
     stubSwig = makeStubSwigWithRole(passkeyPub, 3);
 
     await buildPasskeySignedTransaction({
@@ -104,7 +104,7 @@ describe("buildPasskeySignedTransaction", () => {
   });
 
   it("returns a compiled transaction whose sponsor sig slot is empty (server fills it)", async () => {
-    const passkeyPub = fakePasskeyPubkey();
+    const passkeyPub = testPasskeyKeypair().publicKey;
     stubSwig = makeStubSwigWithRole(passkeyPub, 0);
 
     const tx = await buildPasskeySignedTransaction({
@@ -121,7 +121,7 @@ describe("buildPasskeySignedTransaction", () => {
   });
 
   it("throws when no role matches the passkey pubkey on chain", async () => {
-    const passkeyPub = fakePasskeyPubkey();
+    const passkeyPub = testPasskeyKeypair().publicKey;
     stubSwig = { findRolesByAuthorityAddress: () => [] };
 
     await expect(
@@ -136,7 +136,7 @@ describe("buildPasskeySignedTransaction", () => {
   });
 
   it("forwards innerInstructions through to upstream getSignInstructions", async () => {
-    const passkeyPub = fakePasskeyPubkey();
+    const passkeyPub = testPasskeyKeypair().publicKey;
     stubSwig = makeStubSwigWithRole(passkeyPub, 0);
     const innerIx = {
       programAddress: address("11111111111111111111111111111111"),
