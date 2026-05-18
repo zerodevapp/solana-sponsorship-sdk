@@ -33,3 +33,6 @@ export {
   createSessionKey,
 } from "./session";
 export { SessionBootstrapError, SessionExpiredError } from "./errors";
+export { coseToCompressedP256 } from "./cose";
+export { spkiToCompressedP256 } from "./spki";
+export { extractCompressedP256, type PublicKeyCredentialLike } from "./extract";
