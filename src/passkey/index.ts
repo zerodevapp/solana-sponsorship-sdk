@@ -13,28 +13,28 @@ export type {
   UpstreamSigningFn,
   SignatureConfirmationOptions,
   WebAuthnAssertion,
-} from "./types";
-export { createBrowserPasskeySigner } from "./signer";
-export { computePasskeyChallenge } from "./challenge";
-export { MAX_SESSION_SLOTS } from "./constants";
+} from "./types.js";
+export { createBrowserPasskeySigner } from "./signer.js";
+export { computePasskeyChallenge } from "./challenge.js";
+export { MAX_SESSION_SLOTS } from "./constants.js";
 export {
   buildCreateDirectPasskeyWalletTx,
   buildCreatePasskeyWalletTx,
   createDirectPasskeyWallet,
   createPasskeyWallet,
-} from "./wallet";
+} from "./wallet.js";
 export {
   passkeySignerToSigningFn,
-} from "./signing-fn";
+} from "./signing-fn.js";
 export {
   buildPasskeySignedTransaction,
-} from "./sign";
+} from "./sign.js";
 export {
   buildSessionSignedTransaction,
   createPasskeyWalletWithSession,
   createSessionKey,
-} from "./session";
-export { SessionBootstrapError, SessionExpiredError } from "./errors";
-export { coseToCompressedP256 } from "./cose";
-export { spkiToCompressedP256 } from "./spki";
-export { extractCompressedP256, type PublicKeyCredentialLike } from "./extract";
+} from "./session.js";
+export { SessionBootstrapError, SessionExpiredError } from "./errors.js";
+export { coseToCompressedP256 } from "./cose.js";
+export { spkiToCompressedP256 } from "./spki.js";
+export { extractCompressedP256, type PublicKeyCredentialLike } from "./extract.js";

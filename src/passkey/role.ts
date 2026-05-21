@@ -1,7 +1,7 @@
 import type { Address } from "@solana/kit";
 import type { Swig } from "@swig-wallet/lib";
 
-import type { PasskeySigner } from "./types";
+import type { PasskeySigner } from "./types.js";
 
 export function requirePasskeyRoleId(
   swig: Swig,

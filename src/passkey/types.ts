@@ -9,8 +9,8 @@ import type {
 } from "@solana/kit";
 import type { KitInstruction, SigningResult } from "@swig-wallet/lib";
 
-import type { SponsorshipRpc } from "../sponsorship";
-import type { SessionBootstrapError } from "./errors";
+import type { SponsorshipRpc } from "../sponsorship.js";
+import type { SessionBootstrapError } from "./errors.js";
 
 export type PasskeyWallet = {
   address: Address;

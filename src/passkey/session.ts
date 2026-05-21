@@ -9,24 +9,24 @@ import {
 } from "@swig-wallet/kit";
 import type { KitInstruction } from "@swig-wallet/lib";
 
-import { sponsorTransaction } from "../sponsorship";
-import { compileWithSponsor } from "./compile";
+import { sponsorTransaction } from "../sponsorship.js";
+import { compileWithSponsor } from "./compile.js";
 import {
   resolveSignatureConfirmationOptions,
   waitForSignatureConfirmation,
-} from "./confirmation";
-import { MAX_SESSION_SLOTS } from "./constants";
-import { SessionBootstrapError, SessionExpiredError } from "./errors";
-import { requirePasskeyRoleId } from "./role";
-import { passkeySignerToSigningFn } from "./signing-fn";
+} from "./confirmation.js";
+import { MAX_SESSION_SLOTS } from "./constants.js";
+import { SessionBootstrapError, SessionExpiredError } from "./errors.js";
+import { requirePasskeyRoleId } from "./role.js";
+import { passkeySignerToSigningFn } from "./signing-fn.js";
 import type {
   BuildSessionSignedTransactionParams,
   CreatePasskeyWalletWithSessionParams,
   CreatePasskeyWalletWithSessionResult,
   CreateSessionKeyParams,
   SessionKey,
-} from "./types";
-import { createPasskeyWallet } from "./wallet";
+} from "./types.js";
+import { createPasskeyWallet } from "./wallet.js";
 
 // =========================================================================
 // createSessionKey
@@ -193,4 +193,3 @@ export async function createPasskeyWalletWithSession(
     };
   }
 }
-

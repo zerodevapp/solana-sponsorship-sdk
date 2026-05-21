@@ -10,7 +10,7 @@ import {
   setTransactionMessageLifetimeUsingBlockhash,
   type Transaction,
 } from "@solana/kit";
-import type { CompileWithSponsorParams } from "./types";
+import type { CompileWithSponsorParams } from "./types.js";
 
 export async function compileWithSponsor(
   params: CompileWithSponsorParams,

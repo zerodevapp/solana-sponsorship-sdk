@@ -1,8 +1,8 @@
 import { p256 } from "@noble/curves/p256";
 import { sha256 } from "@noble/hashes/sha2";
 
-import { derToRawLowS } from "./signer";
-import type { PasskeySigner, WebAuthnAssertion } from "./types";
+import { derToRawLowS } from "./signer.js";
+import type { PasskeySigner, WebAuthnAssertion } from "./types.js";
 
 export type CreateSoftwarePasskeySignerParams = {
   privateKey: Uint8Array;       // 32 bytes, raw P-256 scalar
