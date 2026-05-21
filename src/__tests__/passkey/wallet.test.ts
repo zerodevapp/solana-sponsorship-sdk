@@ -1,9 +1,16 @@
 import { describe, it, expect } from "bun:test";
 import { address } from "@solana/kit";
-import { Actions, createSecp256r1SessionAuthorityInfo } from "@swig-wallet/lib";
+import {
+  Actions,
+  createSecp256r1AuthorityInfo,
+  createSecp256r1SessionAuthorityInfo,
+} from "@swig-wallet/lib";
 import { getCreateSwigInstruction, findSwigPda } from "@swig-wallet/kit";
 
-import { buildCreatePasskeyWalletTx } from "../../passkey/wallet";
+import {
+  buildCreateDirectPasskeyWalletTx,
+  buildCreatePasskeyWalletTx,
+} from "../../passkey/wallet";
 import { MAX_SESSION_SLOTS } from "../../passkey/constants";
 import {
   mockSponsorshipRpc,
@@ -96,5 +103,36 @@ describe("buildCreatePasskeyWalletTx", () => {
         passkeyPublicKeyBytes: new Uint8Array(32),
       }),
     ).rejects.toThrow(/public key/i);
+  });
+});
+
+describe("buildCreateDirectPasskeyWalletTx", () => {
+  it("uses a direct Secp256r1 root authority and sponsor as ix payer", async () => {
+    const walletId = new Uint8Array(32).fill(9);
+    const passkeyPub = testPasskeyKeypair().publicKey;
+
+    const expectedIx = await getCreateSwigInstruction({
+      payer: address(SPONSOR),
+      id: walletId,
+      actions: Actions.set().all().get(),
+      authorityInfo: createSecp256r1AuthorityInfo(passkeyPub),
+    });
+
+    const result = await buildCreateDirectPasskeyWalletTx({
+      sponsorshipRpc: mockSponsorshipRpc({ feePayer: SPONSOR }),
+      solanaRpc: mockSolanaRpc(),
+      passkeyPublicKeyBytes: passkeyPub,
+      walletId,
+    });
+
+    const builtIx = result.message.instructions[0];
+    expect(Array.from(builtIx.data as Uint8Array)).toEqual(
+      Array.from(expectedIx.data as Uint8Array),
+    );
+    expect(builtIx.accounts!.map((a) => a.address)).toEqual(
+      expectedIx.accounts!.map((a) => a.address),
+    );
+    expect(result.walletAddress).toBe(await findSwigPda(walletId));
+    expect(result.walletId).toEqual(walletId);
   });
 });

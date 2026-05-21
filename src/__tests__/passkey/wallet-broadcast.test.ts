@@ -1,8 +1,11 @@
-import { describe, it, expect, mock } from "bun:test";
+import { describe, it, expect } from "bun:test";
 import { address, type Address } from "@solana/kit";
 import { findSwigPda } from "@swig-wallet/kit";
 
-import { createPasskeyWallet } from "../../passkey/wallet";
+import {
+  createDirectPasskeyWallet,
+  createPasskeyWallet,
+} from "../../passkey/wallet";
 import { testPasskeyKeypair } from "./helpers";
 import type { SponsorshipRpc } from "../../sponsorship";
 
@@ -97,5 +100,29 @@ describe("createPasskeyWallet", () => {
     expect(Array.isArray(captured)).toBe(true);
     expect(typeof (captured as string[])[0]).toBe("string");
     expect((captured as string[])[0].length).toBeGreaterThan(0);
+  });
+});
+
+describe("createDirectPasskeyWallet", () => {
+  it("returns direct wallet metadata with credential, pubkey, and swig PDA", async () => {
+    const credentialId = new Uint8Array([5, 6, 7, 8]);
+    const publicKeyBytes = testPasskeyKeypair(9).publicKey;
+    const walletId = new Uint8Array(32).fill(11);
+
+    const result = await createDirectPasskeyWallet({
+      sponsorshipRpc: makeSponsorshipRpc({
+        feePayer: SPONSOR,
+        signature: "z".repeat(64),
+      }),
+      solanaRpc: mockSolanaRpc(),
+      credentialId,
+      publicKeyBytes,
+      walletId,
+    });
+
+    expect(result.wallet.credentialId).toEqual(credentialId);
+    expect(result.wallet.publicKeyBytes).toEqual(publicKeyBytes);
+    expect(result.wallet.address).toBe(await findSwigPda(walletId));
+    expect(result.signature).toBe("z".repeat(64));
   });
 });
