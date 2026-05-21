@@ -1,6 +1,6 @@
 {
   "name": "@zerodev/solana-sponsorship-sdk",
-  "version": "0.0.1",
+  "version": "0.1.0-beta.0",
   "description": "TypeScript SDK for sponsoring Solana transactions via ZeroDev",
   "repository": {
     "type": "git",
