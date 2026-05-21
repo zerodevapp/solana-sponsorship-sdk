@@ -1,5 +1,5 @@
 import {
-  generateKeyPairSigner,
+  createKeyPairSignerFromPrivateKeyBytes,
   type Transaction,
 } from "@solana/kit";
 import {
@@ -41,7 +41,12 @@ export async function createSessionKey(
     );
   }
 
-  const sessionSigner = await generateKeyPairSigner();
+  // extractable: true so the session can be serialized via exportSession
+  const sessionSeed = crypto.getRandomValues(new Uint8Array(32));
+  const sessionSigner = await createKeyPairSignerFromPrivateKeyBytes(
+    sessionSeed,
+    true,
+  );
 
   const sponsor = await params.sponsorshipRpc.getFeePayer().send();
   const { value: latest } = await params.solanaRpc.getLatestBlockhash().send();
