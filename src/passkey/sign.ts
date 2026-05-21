@@ -1,4 +1,5 @@
 import {
+  type Address,
   type Transaction,
 } from "@solana/kit";
 import { fetchSwig, getSignInstructions } from "@swig-wallet/kit";
@@ -31,10 +32,30 @@ export async function buildPasskeySignedTransaction(
     },
   );
 
-  return compileWithSponsor({
+  const transaction = await compileWithSponsor({
     feePayer: sponsor,
     instructions: swigIxs,
     latestBlockhash: latest,
     extraSigner: null,
   });
+
+  assertOnlySponsorSignatureRequired(transaction, sponsor);
+  return transaction;
+}
+
+function assertOnlySponsorSignatureRequired(
+  transaction: Transaction,
+  sponsor: Address,
+): void {
+  const extraSigners = Object.keys(transaction.signatures).filter(
+    (address) => address !== sponsor,
+  );
+  if (extraSigners.length === 0) return;
+
+  const signerList = extraSigners.join(", ");
+  throw new Error(
+    `passkey-signed transaction requires unsupported non-sponsor signature(s): ${signerList}. ` +
+      "This usually means the swig role resolved to a session-authority signing path; " +
+      "use buildSessionSignedTransaction with a session key or create a direct Secp256r1 authority for passkey signV1.",
+  );
 }

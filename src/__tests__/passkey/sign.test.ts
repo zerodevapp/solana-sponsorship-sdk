@@ -1,5 +1,5 @@
 import { describe, it, expect, mock, beforeEach } from "bun:test";
-import { address, type Address } from "@solana/kit";
+import { AccountRole, address, type Address } from "@solana/kit";
 
 // --- Module-level stubs for @swig-wallet/kit ----------------------------
 // We need to fake fetchSwig and getSignInstructions so we can verify the
@@ -12,6 +12,11 @@ type FakeSwig = {
 
 let stubSwig: FakeSwig;
 let getSignInstructionsArgs: unknown[] = [];
+let returnedSignInstructions: Array<{
+  programAddress: Address;
+  accounts: Array<{ address: Address; role: AccountRole }>;
+  data: Uint8Array;
+}> = [];
 
 mock.module("@swig-wallet/kit", () => {
   return {
@@ -25,16 +30,7 @@ mock.module("@swig-wallet/kit", () => {
       options: { signingFn: unknown; currentSlot: bigint; payer: Address },
     ) => {
       getSignInstructionsArgs = [swig, roleId, innerIxs, withSubAccount, options];
-      // Return one synthetic swig ix using the program address as program.
-      return [
-        {
-          programAddress: address(
-            "swigypWHEksbC64pWKwah1WTeh9JXwx8H1rJHLdbQMB",
-          ),
-          accounts: [],
-          data: new Uint8Array([0xab]),
-        },
-      ];
+      return returnedSignInstructions;
     },
   };
 });
@@ -74,6 +70,15 @@ function makeSigner(publicKeyBytes: Uint8Array) {
 describe("buildPasskeySignedTransaction", () => {
   beforeEach(() => {
     getSignInstructionsArgs = [];
+    returnedSignInstructions = [
+      {
+        programAddress: address(
+          "swigypWHEksbC64pWKwah1WTeh9JXwx8H1rJHLdbQMB",
+        ),
+        accounts: [],
+        data: new Uint8Array([0xab]),
+      },
+    ];
   });
 
   it("calls upstream getSignInstructions with sponsor as payer and currentSlot from RPC", async () => {
@@ -133,6 +138,35 @@ describe("buildPasskeySignedTransaction", () => {
         innerInstructions: [],
       }),
     ).rejects.toThrow(/no role found for passkey/i);
+  });
+
+  it("throws when the passkey path resolves to a transaction needing a non-sponsor signature", async () => {
+    const passkeyPub = testPasskeyKeypair().publicKey;
+    stubSwig = makeStubSwigWithRole(passkeyPub, 0);
+    returnedSignInstructions = [
+      {
+        programAddress: address(
+          "swigypWHEksbC64pWKwah1WTeh9JXwx8H1rJHLdbQMB",
+        ),
+        accounts: [
+          {
+            address: address("Session111111111111111111111111111111111111"),
+            role: AccountRole.READONLY_SIGNER,
+          },
+        ],
+        data: new Uint8Array([0xcd]),
+      },
+    ];
+
+    await expect(
+      buildPasskeySignedTransaction({
+        wallet: WALLET,
+        signer: makeSigner(passkeyPub),
+        sponsorshipRpc: mockSponsorshipRpc({ feePayer: SPONSOR }),
+        solanaRpc: mockSolanaRpc(),
+        innerInstructions: [],
+      }),
+    ).rejects.toThrow(/session-authority signing path/i);
   });
 
   it("forwards innerInstructions through to upstream getSignInstructions", async () => {
