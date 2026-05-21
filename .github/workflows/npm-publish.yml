@@ -51,7 +51,7 @@ jobs:
       - name: Publish
         run: |
           if [[ "${{ github.event.release.prerelease }}" == "true" ]]; then
-            npm publish --provenance --access public --tag beta
+            npm publish --access public --tag beta
           else
-            npm publish --provenance --access public
+            npm publish --access public
           fi
