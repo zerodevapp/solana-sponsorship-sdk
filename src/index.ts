@@ -13,13 +13,13 @@ export {
     sponsorTransaction,
     setTransactionMessageSponsorFeePayer,
     setTransactionMessageSponsorFeePayerNoopSigner
-} from './sponsorship'
+} from './sponsorship.js'
 
-export * as passkey from './passkey'
+export * as passkey from './passkey/index.js'
 
 export {
     coseToCompressedP256,
     spkiToCompressedP256,
     extractCompressedP256,
     type PublicKeyCredentialLike
-} from './passkey'
+} from './passkey/index.js'

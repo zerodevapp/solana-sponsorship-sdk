@@ -9,7 +9,7 @@ import type {
   SignatureConfirmationOptions,
   SignatureConfirmationResult,
   SignatureConfirmationSettings,
-} from "./types";
+} from "./types.js";
 
 export function resolveSignatureConfirmationOptions(
   options: SignatureConfirmationOptions = {},

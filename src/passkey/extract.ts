@@ -1,4 +1,4 @@
-import { spkiToCompressedP256 } from "./spki";
+import { spkiToCompressedP256 } from "./spki.js";
 
 export type PublicKeyCredentialLike = {
   response: PublicKeyCredentialResponseLike;

@@ -4,10 +4,10 @@ import {
 import { fetchSwig, getSignInstructions } from "@swig-wallet/kit";
 import type { KitInstruction } from "@swig-wallet/lib";
 
-import { compileWithSponsor } from "./compile";
-import { requirePasskeyRoleId } from "./role";
-import { passkeySignerToSigningFn } from "./signing-fn";
-import type { BuildPasskeySignedTransactionParams } from "./types";
+import { compileWithSponsor } from "./compile.js";
+import { requirePasskeyRoleId } from "./role.js";
+import { passkeySignerToSigningFn } from "./signing-fn.js";
+import type { BuildPasskeySignedTransactionParams } from "./types.js";
 
 export async function buildPasskeySignedTransaction(
   params: BuildPasskeySignedTransactionParams,

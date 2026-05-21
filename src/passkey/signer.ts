@@ -1,4 +1,4 @@
-import type { PasskeySigner, WebAuthnAssertion } from "./types";
+import type { PasskeySigner, WebAuthnAssertion } from "./types.js";
 
 export function createBrowserPasskeySigner(params: {
   credentialId: Uint8Array;

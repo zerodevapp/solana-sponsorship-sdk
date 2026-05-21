@@ -16,15 +16,15 @@ import {
   createSecp256r1SessionAuthorityInfo,
 } from "@swig-wallet/lib";
 
-import type { SponsorshipRpc } from "../sponsorship";
-import { sponsorTransaction } from "../sponsorship";
-import { MAX_SESSION_SLOTS } from "./constants";
+import type { SponsorshipRpc } from "../sponsorship.js";
+import { sponsorTransaction } from "../sponsorship.js";
+import { MAX_SESSION_SLOTS } from "./constants.js";
 import type {
   BuildCreatePasskeyWalletTxResult,
   BuildCreatePasskeyWalletTxParams,
   CreatePasskeyWalletParams,
   PasskeyWallet,
-} from "./types";
+} from "./types.js";
 
 export async function buildCreatePasskeyWalletTx(
   params: BuildCreatePasskeyWalletTxParams,
