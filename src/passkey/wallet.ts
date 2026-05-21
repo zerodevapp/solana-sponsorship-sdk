@@ -11,6 +11,8 @@ import {
 import { findSwigPda, getCreateSwigInstruction } from "@swig-wallet/kit";
 import {
   Actions,
+  type CreateAuthorityInfo,
+  createSecp256r1AuthorityInfo,
   createSecp256r1SessionAuthorityInfo,
 } from "@swig-wallet/lib";
 
@@ -18,8 +20,8 @@ import type { SponsorshipRpc } from "../sponsorship";
 import { sponsorTransaction } from "../sponsorship";
 import { MAX_SESSION_SLOTS } from "./constants";
 import type {
-  BuildCreatePasskeyWalletTxParams,
   BuildCreatePasskeyWalletTxResult,
+  BuildCreatePasskeyWalletTxParams,
   CreatePasskeyWalletParams,
   PasskeyWallet,
 } from "./types";
@@ -27,36 +29,22 @@ import type {
 export async function buildCreatePasskeyWalletTx(
   params: BuildCreatePasskeyWalletTxParams,
 ): Promise<BuildCreatePasskeyWalletTxResult> {
-  const walletId =
-    params.walletId ?? crypto.getRandomValues(new Uint8Array(32));
-
-  const authorityInfo = createSecp256r1SessionAuthorityInfo(
-    params.passkeyPublicKeyBytes,
-    MAX_SESSION_SLOTS,
-  );
-  const actions = Actions.set().all().get();
-
-  const sponsor = await params.sponsorshipRpc.getFeePayer().send();
-  const { value: latestBlockhash } = await params.solanaRpc
-    .getLatestBlockhash()
-    .send();
-
-  const createIx = await getCreateSwigInstruction({
-    payer: sponsor,
-    id: walletId,
-    actions,
-    authorityInfo,
+  return buildCreatePasskeyWalletTxWithAuthority({
+    params,
+    authorityInfo: createSecp256r1SessionAuthorityInfo(
+      params.passkeyPublicKeyBytes,
+      MAX_SESSION_SLOTS,
+    ),
   });
+}
 
-  const walletAddress = await findSwigPda(walletId);
-
-  const message = await composeCreateMessage({
-    sponsorshipRpc: params.sponsorshipRpc,
-    createIx,
-    latestBlockhash,
+export async function buildCreateDirectPasskeyWalletTx(
+  params: BuildCreatePasskeyWalletTxParams,
+): Promise<BuildCreatePasskeyWalletTxResult> {
+  return buildCreatePasskeyWalletTxWithAuthority({
+    params,
+    authorityInfo: createSecp256r1AuthorityInfo(params.passkeyPublicKeyBytes),
   });
-
-  return { message, walletAddress, walletId };
 }
 
 export async function createPasskeyWallet(
@@ -80,6 +68,60 @@ export async function createPasskeyWallet(
     },
     signature,
   };
+}
+
+export async function createDirectPasskeyWallet(
+  params: CreatePasskeyWalletParams,
+): Promise<{ wallet: PasskeyWallet; signature: string }> {
+  const { message, walletAddress } = await buildCreateDirectPasskeyWalletTx({
+    sponsorshipRpc: params.sponsorshipRpc,
+    solanaRpc: params.solanaRpc,
+    passkeyPublicKeyBytes: params.publicKeyBytes,
+    walletId: params.walletId,
+  });
+
+  const transaction = compileTransaction(message);
+  const { signature } = await sponsorTransaction(params.sponsorshipRpc, transaction);
+
+  return {
+    wallet: {
+      address: walletAddress,
+      credentialId: params.credentialId,
+      publicKeyBytes: params.publicKeyBytes,
+    },
+    signature,
+  };
+}
+
+async function buildCreatePasskeyWalletTxWithAuthority(args: {
+  params: BuildCreatePasskeyWalletTxParams;
+  authorityInfo: CreateAuthorityInfo;
+}): Promise<BuildCreatePasskeyWalletTxResult> {
+  const walletId =
+    args.params.walletId ?? crypto.getRandomValues(new Uint8Array(32));
+  const actions = Actions.set().all().get();
+
+  const sponsor = await args.params.sponsorshipRpc.getFeePayer().send();
+  const { value: latestBlockhash } = await args.params.solanaRpc
+    .getLatestBlockhash()
+    .send();
+
+  const createIx = await getCreateSwigInstruction({
+    payer: sponsor,
+    id: walletId,
+    actions,
+    authorityInfo: args.authorityInfo,
+  });
+
+  const walletAddress = await findSwigPda(walletId);
+
+  const message = await composeCreateMessage({
+    sponsorshipRpc: args.params.sponsorshipRpc,
+    createIx,
+    latestBlockhash,
+  });
+
+  return { message, walletAddress, walletId };
 }
 
 async function composeCreateMessage(args: {

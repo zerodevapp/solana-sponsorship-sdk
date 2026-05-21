@@ -18,7 +18,9 @@ export { createBrowserPasskeySigner } from "./signer";
 export { computePasskeyChallenge } from "./challenge";
 export { MAX_SESSION_SLOTS } from "./constants";
 export {
+  buildCreateDirectPasskeyWalletTx,
   buildCreatePasskeyWalletTx,
+  createDirectPasskeyWallet,
   createPasskeyWallet,
 } from "./wallet";
 export {
