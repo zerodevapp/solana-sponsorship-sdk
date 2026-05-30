@@ -37,6 +37,7 @@ describe("attachAccount", () => {
     const account = await attachAccount({
       wallet: makeWallet(),
       solanaRpc: {} as never,
+      sponsorshipRpc: {} as never,
     });
 
     expect(account.address).toBe(WALLET_ADDR);
@@ -46,6 +47,7 @@ describe("attachAccount", () => {
     const account = await attachAccount({
       wallet: makeWallet(),
       solanaRpc: {} as never,
+      sponsorshipRpc: {} as never,
     });
 
     expect(account.depositAddress).toBe(DEPOSIT_ADDR);
@@ -56,6 +58,7 @@ describe("attachAccount", () => {
     const account = await attachAccount({
       wallet: makeWallet(),
       solanaRpc: {} as never,
+      sponsorshipRpc: {} as never,
     });
 
     const to = address("SysvarS1otHashes111111111111111111111111111");
@@ -68,7 +71,11 @@ describe("attachAccount", () => {
 
   it("exposes the original credential bytes on the account", async () => {
     const wallet = makeWallet();
-    const account = await attachAccount({ wallet, solanaRpc: {} as never });
+    const account = await attachAccount({
+      wallet,
+      solanaRpc: {} as never,
+      sponsorshipRpc: {} as never,
+    });
 
     expect(account.credentialId).toBe(wallet.credentialId);
     expect(account.publicKeyBytes).toBe(wallet.publicKeyBytes);

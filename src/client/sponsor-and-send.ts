@@ -1,5 +1,6 @@
 import {
   address,
+  addSignersToTransactionMessage,
   appendTransactionMessageInstructions,
   type Base64EncodedWireTransaction,
   blockhash,
@@ -85,11 +86,15 @@ export async function sponsorAndSend(
     withInstructions,
   );
 
-  // Apply inline signer signatures (signers param is forwarded via the message
-  // signers chain; the noop fee payer leaves an empty slot for the sponsor).
-  const signedTx = await partiallySignTransactionMessageWithSigners(
-    withLifetime,
-  );
+  // Attach explicit signers to matching account-metas before partial signing.
+  // Without this, signers supplied via the `signers` array — for accounts that
+  // were not built with an inline TransactionSigner — get silently dropped.
+  const withSigners =
+    signers.length > 0
+      ? addSignersToTransactionMessage(signers, withLifetime)
+      : withLifetime;
+
+  const signedTx = await partiallySignTransactionMessageWithSigners(withSigners);
 
   let encodedTx: Base64EncodedWireTransaction =
     getBase64EncodedWireTransaction(signedTx);
@@ -117,13 +122,6 @@ export async function sponsorAndSend(
   );
 
   return { ...sponsoredResponse, confirmation };
-
-  // signers is accepted by the message via `partiallySignTransactionMessageWithSigners`
-  // which collects signers from the instructions. The `signers` param is kept on
-  // the public surface for forwards-compatibility (e.g. signers not attached to
-  // an instruction) — for now we leave it unused on the inline path and rely on
-  // instruction-attached signers, matching the existing examples.
-  void signers;
 }
 
 function base64ToBytes(s: string): Uint8Array {

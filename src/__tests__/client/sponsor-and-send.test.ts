@@ -1,9 +1,15 @@
 import { describe, it, expect, beforeEach, afterEach, mock } from "bun:test";
 import {
+  AccountRole,
   generateKeyPairSigner,
+  type IInstruction,
   lamports,
 } from "@solana/kit";
-import { getTransferSolInstruction } from "@solana-program/system";
+import {
+  getTransferSolInstruction,
+  getTransferSolInstructionDataEncoder,
+  SYSTEM_PROGRAM_ADDRESS,
+} from "@solana-program/system";
 import { createZeroDevSponsorClient } from "../../client";
 
 const TEST_BLOCKHASH = "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi";
@@ -233,6 +239,48 @@ describe("client.sponsorAndSend", () => {
     expect(sponsorCall.params).toHaveLength(1);
     expect(typeof sponsorCall.params[0]).toBe("string");
     expect((sponsorCall.params[0] as string).length).toBeGreaterThan(0);
+  });
+
+  it("applies signers passed via the signers array to non-instruction-attached signer accounts", async () => {
+    // Regression for Finding 1: building an instruction with a WRITABLE_SIGNER
+    // account (as a plain Address, NOT a TransactionSigner) and supplying the
+    // matching signer ONLY via the `signers` array must produce a wire
+    // transaction whose signer slot is actually filled.
+    const { calls } = setupHappyPath();
+    const source = await generateKeyPairSigner();
+    const destination = await generateKeyPairSigner();
+
+    const ix: IInstruction = {
+      programAddress: SYSTEM_PROGRAM_ADDRESS,
+      accounts: [
+        { address: source.address, role: AccountRole.WRITABLE_SIGNER },
+        { address: destination.address, role: AccountRole.WRITABLE },
+      ],
+      data: getTransferSolInstructionDataEncoder().encode({
+        amount: lamports(1_000n),
+      }) as Uint8Array,
+    };
+
+    await makeClient().sponsorAndSend({
+      instructions: [ix],
+      signers: [source],
+      confirm: false,
+    });
+
+    const sponsorCall = calls.find(
+      (c) => c.method === "zd_sponsorSolanaTransaction",
+    )!;
+    const wireB64 = sponsorCall.params[0] as string;
+    const wireBytes = Uint8Array.from(atob(wireB64), (ch) => ch.charCodeAt(0));
+
+    // First byte = compact-u16 num required signatures (fits in 1 byte for <128).
+    const numSigs = wireBytes[0];
+    expect(numSigs).toBe(2); // sponsor (noop) + source
+
+    // Signature slot 1 belongs to `source`. The sponsor's slot 0 stays all-zero
+    // because the fee payer is a noop signer. The source's slot must be filled.
+    const sourceSig = wireBytes.slice(1 + 64, 1 + 128);
+    expect(sourceSig.some((b) => b !== 0)).toBe(true);
   });
 
   it("supports externalSign: caller signs the wire-encoded message", async () => {

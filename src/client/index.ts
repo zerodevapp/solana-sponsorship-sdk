@@ -169,4 +169,6 @@ export {
   attachAccount,
   type PasskeyAccount,
   type AttachAccountParams,
+  type AccountSendParams,
+  type AccountSendResult,
 } from "./account.js";
