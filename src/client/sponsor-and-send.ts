@@ -6,6 +6,8 @@ import {
   blockhash,
   createNoopSigner,
   createTransactionMessage,
+  getBase64Decoder,
+  getBase64Encoder,
   getBase64EncodedWireTransaction,
   type IInstruction,
   type KeyPairSigner,
@@ -106,9 +108,11 @@ export async function sponsorAndSend(
     getBase64EncodedWireTransaction(signedTx);
 
   if (externalSign) {
-    const wireBytes = base64ToBytes(encodedTx);
-    const externallySigned = await externalSign(wireBytes);
-    encodedTx = bytesToBase64(externallySigned) as Base64EncodedWireTransaction;
+    const wireBytes = getBase64Encoder().encode(encodedTx);
+    const externallySigned = await externalSign(new Uint8Array(wireBytes));
+    encodedTx = getBase64Decoder().decode(
+      externallySigned,
+    ) as Base64EncodedWireTransaction;
   }
 
   const sponsoredResponse = await sponsorshipRpc
@@ -119,26 +123,12 @@ export async function sponsorAndSend(
     return sponsoredResponse;
   }
 
+  // `confirm` is narrowed to SignatureConfirmationOptions | undefined here.
   const confirmation = await waitForSignatureConfirmation(
     solanaRpc,
     sponsoredResponse.signature,
-    resolveSignatureConfirmationOptions(
-      typeof confirm === "object" ? confirm : undefined,
-    ),
+    resolveSignatureConfirmationOptions(confirm),
   );
 
   return { ...sponsoredResponse, confirmation };
-}
-
-function base64ToBytes(s: string): Uint8Array {
-  const bin = atob(s);
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-  return out;
-}
-
-function bytesToBase64(b: Uint8Array): string {
-  let bin = "";
-  for (let i = 0; i < b.length; i++) bin += String.fromCharCode(b[i]);
-  return btoa(bin);
 }

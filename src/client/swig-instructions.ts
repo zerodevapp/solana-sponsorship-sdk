@@ -37,6 +37,6 @@ export function getSwigTransferSolInstruction(
       { address: params.from, role: AccountRole.WRITABLE_SIGNER },
       { address: params.to, role: AccountRole.WRITABLE },
     ],
-    data: data as Uint8Array,
+    data,
   };
 }

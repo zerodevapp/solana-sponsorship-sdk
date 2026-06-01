@@ -297,6 +297,44 @@ describe("account.send (session)", () => {
     ).toBe(true);
   });
 
+  it("throws a clear 'not yet supported' error for signWith.kind='passkey'", async () => {
+    // signWith is typed wide (SessionKey | {kind:'passkey'} |
+    // {kind:'ed25519'; signer}) so consumers can write dispatch code now;
+    // the non-session branches throw at runtime until selectRoleFor lands.
+    setupHappyPath();
+    const client = makeClient();
+    const account = await attachAccount({
+      wallet: makeWallet(),
+      client,
+    });
+
+    await expect(
+      account.send({
+        signWith: { kind: "passkey" },
+        instructions: [],
+        confirm: false,
+      }),
+    ).rejects.toThrow(/not yet supported|passkey/i);
+  });
+
+  it("throws a clear 'not yet supported' error for signWith.kind='ed25519'", async () => {
+    setupHappyPath();
+    const client = makeClient();
+    const ed25519Signer = await generateKeyPairSigner();
+    const account = await attachAccount({
+      wallet: makeWallet(),
+      client,
+    });
+
+    await expect(
+      account.send({
+        signWith: { kind: "ed25519", signer: ed25519Signer },
+        instructions: [],
+        confirm: false,
+      }),
+    ).rejects.toThrow(/not yet supported|ed25519/i);
+  });
+
   it("throws a clear error when no role is registered for the session key", async () => {
     setupHappyPath();
     stubSwig = {

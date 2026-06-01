@@ -1,6 +1,7 @@
 import {
   type Address,
   type IInstruction,
+  type KeyPairSigner,
 } from "@solana/kit";
 import {
   fetchSwig,
@@ -26,13 +27,16 @@ export type AttachAccountParams = {
   client: ZeroDevSponsorClient;
 };
 
+/**
+ * Authority that approves the inner instructions on the swig wallet.
+ */
+export type SignWith =
+  | SessionKey
+  | { kind: "passkey" }
+  | { kind: "ed25519"; signer: KeyPairSigner };
+
 export type AccountSendParams = {
-  /**
-   * Authority that approves the inner instructions on the swig wallet.
-   * Today only `SessionKey` is supported; passkey and ed25519-authority
-   * variants will land via `selectRoleFor` in a follow-up.
-   */
-  signWith: SessionKey;
+  signWith: SignWith;
   instructions: IInstruction[];
   confirm?: SignatureConfirmationOptions | false;
 };
@@ -57,7 +61,7 @@ export interface PasskeyAccount {
   transferSol(params: {
     to: Address;
     lamports: bigint;
-    signWith: SessionKey;
+    signWith: SignWith;
     confirm?: SignatureConfirmationOptions | false;
   }): Promise<AccountSendResult>;
   /**
@@ -82,6 +86,15 @@ export async function attachAccount(
     instructions,
     confirm,
   }: AccountSendParams): Promise<AccountSendResult> => {
+    if ("kind" in signWith) {
+      throw new Error(
+        `account.send: signWith.kind="${signWith.kind}" is not yet supported. ` +
+          `Only SessionKey-based signing is implemented today; passkey and ` +
+          `ed25519-authority variants will land via selectRoleFor in a follow-up.`,
+      );
+    }
+    // signWith narrowed to SessionKey below.
+
     const [currentSwig, currentSlot, feePayer] = await Promise.all([
       fetchSwig(client.solanaRpc, walletAddress),
       client.solanaRpc.getSlot().send(),
@@ -110,9 +123,10 @@ export async function attachAccount(
     // Pin `feePayer` so `sponsorAndSend` doesn't double-fetch the cached
     // value and the swig CPI's embedded payer stays in lockstep with the
     // transaction's actual fee payer (the swig program checks this).
+    const sessionSigner: KeyPairSigner = signWith.signer;
     return client.sponsorAndSend({
       instructions: swigIxs as IInstruction[],
-      signers: [signWith.signer],
+      signers: [sessionSigner],
       feePayer,
       confirm,
     });

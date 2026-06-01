@@ -17,7 +17,10 @@ import type {
 
 import {
   ChainId,
+  chainIdForNetwork,
+  defaultSolanaRpcUrlForNetwork,
   type Network,
+  networkForChainId,
   sponsorshipEndpointFor,
 } from "./chain.js";
 import {
@@ -25,15 +28,6 @@ import {
   type SponsorAndSendParams,
   type SponsorAndSendResult,
 } from "./sponsor-and-send.js";
-
-const DEFAULT_SOLANA_RPC_URL: Partial<Record<Network, string>> = {
-  devnet: "https://api.devnet.solana.com",
-};
-
-const NETWORK_BY_CHAIN_ID: Partial<Record<ChainId, Network>> = {
-  [ChainId.SolanaMainnet]: "mainnet",
-  [ChainId.SolanaDevnet]: "devnet",
-};
 
 const DEFAULT_FEE_PAYER_TTL_MS = 5 * 60_000;
 
@@ -79,16 +73,21 @@ export function createZeroDevSponsorClient(
   const chainId =
     config.chainId !== undefined
       ? config.chainId
-      : networkChainId(config.network);
+      : chainIdForNetwork(config.network);
   const endpoint = sponsorshipEndpointFor({
     projectId: config.projectId,
     chainId,
   });
   const sponsorshipRpc = createSponsorshipRpc({ endpoint });
 
+  const network = config.network ?? networkForChainId(chainId);
   const solanaRpcUrl =
-    config.solanaRpcUrl ??
-    defaultSolanaRpcUrl(config.network ?? NETWORK_BY_CHAIN_ID[chainId]);
+    config.solanaRpcUrl ?? (network ? defaultSolanaRpcUrlForNetwork(network) : null);
+  if (!solanaRpcUrl) {
+    throw new Error(
+      "createZeroDevSponsorClient: solanaRpcUrl is required (no public default for this network)",
+    );
+  }
   const solanaRpc = createSolanaRpc(solanaRpcUrl);
 
   const feePayerTtlMs =
@@ -136,19 +135,6 @@ export function createZeroDevSponsorClient(
   };
 }
 
-function networkChainId(network: Network): ChainId {
-  return network === "mainnet" ? ChainId.SolanaMainnet : ChainId.SolanaDevnet;
-}
-
-function defaultSolanaRpcUrl(network: Network | undefined): string {
-  if (network && DEFAULT_SOLANA_RPC_URL[network]) {
-    return DEFAULT_SOLANA_RPC_URL[network] as string;
-  }
-  throw new Error(
-    "createZeroDevSponsorClient: solanaRpcUrl is required (no public default for this network)",
-  );
-}
-
 export { ChainId, sponsorshipEndpointFor } from "./chain.js";
 export type { Network } from "./chain.js";
 export type {
@@ -171,4 +157,5 @@ export {
   type AttachAccountParams,
   type AccountSendParams,
   type AccountSendResult,
+  type SignWith,
 } from "./account.js";
