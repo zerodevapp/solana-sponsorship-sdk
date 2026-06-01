@@ -67,7 +67,7 @@ async function main() {
     // Create and sponsor the transaction message
     const sponsoredMessage = pipe(
       // Create a base transaction message
-      createTransactionMessage({ version: "legacy" }),
+      createTransactionMessage({ version: 0 }),
       (message) =>
         setTransactionMessageFeePayerSigner(
           createNoopSigner(address(feePayer)),

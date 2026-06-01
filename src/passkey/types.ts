@@ -73,14 +73,6 @@ export type CreateSessionKeyParams = {
   solanaRpc: Rpc<SolanaRpcApi>;
 };
 
-export type BuildSessionSignedTransactionParams = {
-  wallet: Address;
-  session: SessionKey;
-  innerInstructions: IInstruction[];
-  sponsorshipRpc: SponsorshipRpc;
-  solanaRpc: Rpc<SolanaRpcApi>;
-};
-
 export type CreatePasskeyWalletWithSessionParams = CreatePasskeyWalletParams & {
   passkeySigner: PasskeySigner;
   sessionDurationSlots: bigint;

@@ -111,7 +111,7 @@ export function useSponsorMainnetTransferWithPrivyEmbedded() {
     const feePayer = await sponsorshipRpc.getFeePayer().send();
 
     const unsignedTransaction = pipe(
-      createTransactionMessage({ version: "legacy" }),
+      createTransactionMessage({ version: 0 }),
       (message) =>
         setTransactionMessageFeePayerSigner(
           createNoopSigner(address(feePayer)),
