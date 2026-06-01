@@ -3,20 +3,16 @@ import {
   type IInstruction,
   type KeyPairSigner,
 } from "@solana/kit";
-import {
-  fetchSwig,
-  getSignInstructions,
-  getSwigWalletAddress,
-} from "@swig-wallet/kit";
-import type { KitInstruction } from "@swig-wallet/lib";
+import { fetchSwig, getSwigWalletAddress } from "@swig-wallet/kit";
 
-import { SessionExpiredError } from "../passkey/errors.js";
 import type {
+  PasskeySigner,
   PasskeyWallet,
   SessionKey,
   SignatureConfirmationOptions,
 } from "../passkey/types.js";
 
+import { buildAccountSignInstructions } from "./account-signing.js";
 import { getSwigTransferSolInstruction } from "./swig-instructions.js";
 import type { SponsorAndSendResult } from "./sponsor-and-send.js";
 // Type-only import — erased at compile time, no runtime cycle.
@@ -32,7 +28,7 @@ export type AttachAccountParams = {
  */
 export type SignWith =
   | SessionKey
-  | { kind: "passkey" }
+  | { kind: "passkey"; signer: PasskeySigner }
   | { kind: "ed25519"; signer: KeyPairSigner };
 
 export type AccountSendParams = {
@@ -86,47 +82,27 @@ export async function attachAccount(
     instructions,
     confirm,
   }: AccountSendParams): Promise<AccountSendResult> => {
-    if ("kind" in signWith) {
-      throw new Error(
-        `account.send: signWith.kind="${signWith.kind}" is not yet supported. ` +
-          `Only SessionKey-based signing is implemented today; passkey and ` +
-          `ed25519-authority variants will land via selectRoleFor in a follow-up.`,
-      );
-    }
-    // signWith narrowed to SessionKey below.
-
     const [currentSwig, currentSlot, feePayer] = await Promise.all([
       fetchSwig(client.solanaRpc, walletAddress),
       client.solanaRpc.getSlot().send(),
       client.getFeePayer(),
     ]);
-
-    if (currentSlot >= signWith.expiresAtSlot) {
-      throw new SessionExpiredError(currentSlot, signWith.expiresAtSlot);
-    }
-
-    const role = currentSwig.findRoleBySessionKey(signWith.signer.address);
-    if (!role) {
-      throw new Error(
-        `no session role found for ${signWith.signer.address} on swig ${walletAddress}`,
-      );
-    }
-
-    const swigIxs = await getSignInstructions(
+    const currentSlotBigint = BigInt(currentSlot);
+    const signedInstructions = await buildAccountSignInstructions({
+      signWith,
+      instructions,
       currentSwig,
-      role.id,
-      instructions as KitInstruction[],
-      false,
-      { payer: feePayer },
-    );
+      currentSlot: currentSlotBigint,
+      feePayer,
+      wallet,
+    });
 
     // Pin `feePayer` so `sponsorAndSend` doesn't double-fetch the cached
     // value and the swig CPI's embedded payer stays in lockstep with the
     // transaction's actual fee payer (the swig program checks this).
-    const sessionSigner: KeyPairSigner = signWith.signer;
     return client.sponsorAndSend({
-      instructions: swigIxs as IInstruction[],
-      signers: [sessionSigner],
+      instructions: signedInstructions.instructions,
+      signers: signedInstructions.signers,
       feePayer,
       confirm,
     });

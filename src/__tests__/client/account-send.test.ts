@@ -14,14 +14,16 @@ import {
 const DEPOSIT_ADDR = address("SysvarRent111111111111111111111111111111111");
 const SWIG_PROGRAM = address("swigypWHEksbC64pWKwah1WTeh9JXwx8H1rJHLdbQMB");
 
-type FakeRole = { id: number };
+type FakeRole = { id: number; isSessionBased: () => boolean };
 type FakeSwig = {
   findRoleBySessionKey: (sessionKey: Address) => FakeRole | null;
   findRolesByAuthorityAddress: (pubkey: Uint8Array) => FakeRole[];
+  findRolesByEd25519SignerPk: (signer: Address) => FakeRole[];
 };
 
 let stubSwig: FakeSwig;
 let getSignInstructionsArgs: unknown[];
+let returnedSignInstructions: IInstruction[];
 
 mock.module("@swig-wallet/kit", () => {
   return {
@@ -37,34 +39,27 @@ mock.module("@swig-wallet/kit", () => {
       withSubAccount: boolean,
       options: unknown,
     ) => {
-      getSignInstructionsArgs = [swig, roleId, innerIxs, withSubAccount, options];
-      // Return a single readonly-signer instruction whose required signer is
-      // the session key. The compile path will then call partiallySignTransaction
-      // with the session signer's keypair to satisfy it.
-      const sessionSignerAddress = (options as { payer?: Address }).payer
-        ? (currentSessionSignerAddress as Address)
-        : (currentSessionSignerAddress as Address);
-      return [
-        {
-          programAddress: SWIG_PROGRAM,
-          accounts: [
-            {
-              address: sessionSignerAddress,
-              role: AccountRole.READONLY_SIGNER,
-            },
-          ],
-          data: new Uint8Array([0xab]),
-        },
+      getSignInstructionsArgs = [
+        swig,
+        roleId,
+        innerIxs,
+        withSubAccount,
+        options,
       ];
+      return returnedSignInstructions;
     },
   };
 });
 
-let currentSessionSignerAddress: Address;
+const PASSKEY_PUBLIC_KEY = new Uint8Array([2, ...new Array(32).fill(7)]);
 
 import { attachAccount } from "../../client/account";
 import { createZeroDevSponsorClient } from "../../client";
-import type { PasskeyWallet, SessionKey } from "../../passkey/types";
+import type {
+  PasskeySigner,
+  PasskeyWallet,
+  SessionKey,
+} from "../../passkey/types";
 
 const TEST_BLOCKHASH = "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi";
 const TEST_SIGNATURE = "1".repeat(64);
@@ -75,14 +70,42 @@ function makeWallet(): PasskeyWallet {
   return {
     address: WALLET_ADDR,
     credentialId: new Uint8Array([1, 2, 3]),
-    publicKeyBytes: new Uint8Array(33),
+    publicKeyBytes: PASSKEY_PUBLIC_KEY,
   };
 }
 
 async function makeSession(expiresAtSlot = 1_000_000n): Promise<SessionKey> {
   const signer = await generateKeyPairSigner();
-  currentSessionSignerAddress = signer.address;
   return { signer, expiresAtSlot };
+}
+
+function swigInstruction(accounts: IInstruction["accounts"] = []): IInstruction {
+  return {
+    programAddress: SWIG_PROGRAM,
+    accounts,
+    data: new Uint8Array([0xab]),
+  };
+}
+
+function signerInstruction(signer: Address): IInstruction {
+  return swigInstruction([
+    { address: signer, role: AccountRole.READONLY_SIGNER },
+  ]);
+}
+
+function makePasskeySigner(publicKeyBytes = PASSKEY_PUBLIC_KEY): PasskeySigner {
+  return {
+    publicKeyBytes,
+    credentialId: new Uint8Array([1, 2, 3]),
+    rpId: "app.test",
+    sign: async () => ({
+      signature: new Uint8Array(64),
+      authenticatorData: new Uint8Array(37),
+      clientDataJSON: new TextEncoder().encode(
+        '{"type":"webauthn.get","challenge":"AAAA","origin":"https://app.test"}',
+      ),
+    }),
+  };
 }
 
 type SponsoredCall = { method: string; params: unknown[] };
@@ -91,73 +114,75 @@ function setupHappyPath(opts: { currentSlot?: number } = {}) {
   const calls: SponsoredCall[] = [];
   const currentSlot = opts.currentSlot ?? 100;
 
-  const fetchMock = mock(async (_url: RequestInfo | URL, init?: RequestInit) => {
-    const body = JSON.parse((init?.body as string) || "{}");
-    calls.push({ method: body.method, params: body.params });
+  const fetchMock = mock(
+    async (_url: RequestInfo | URL, init?: RequestInit) => {
+      const body = JSON.parse((init?.body as string) || "{}");
+      calls.push({ method: body.method, params: body.params });
 
-    if (body.method === "zd_getFeePayer") {
-      return new Response(
-        JSON.stringify({
-          jsonrpc: "2.0",
-          id: body.id,
-          result: { feePayer: TEST_FEE_PAYER },
-        }),
-      );
-    }
-    if (body.method === "zd_sponsorSolanaTransaction") {
-      return new Response(
-        JSON.stringify({
-          jsonrpc: "2.0",
-          id: body.id,
-          result: {
-            signature: TEST_SIGNATURE,
-            feePayer: TEST_FEE_PAYER,
-            fee: 5000,
-            message: "encodedWireTx",
-          },
-        }),
-      );
-    }
-    if (body.method === "getLatestBlockhash") {
-      return new Response(
-        JSON.stringify({
-          jsonrpc: "2.0",
-          id: body.id,
-          result: {
-            context: { slot: currentSlot },
-            value: {
-              blockhash: TEST_BLOCKHASH,
-              lastValidBlockHeight: 100,
+      if (body.method === "zd_getFeePayer") {
+        return new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: { feePayer: TEST_FEE_PAYER },
+          }),
+        );
+      }
+      if (body.method === "zd_sponsorSolanaTransaction") {
+        return new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: {
+              signature: TEST_SIGNATURE,
+              feePayer: TEST_FEE_PAYER,
+              fee: 5000,
+              message: "encodedWireTx",
             },
-          },
-        }),
-      );
-    }
-    if (body.method === "getSlot") {
-      return new Response(
-        JSON.stringify({ jsonrpc: "2.0", id: body.id, result: currentSlot }),
-      );
-    }
-    if (body.method === "getSignatureStatuses") {
+          }),
+        );
+      }
+      if (body.method === "getLatestBlockhash") {
+        return new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: {
+              context: { slot: currentSlot },
+              value: {
+                blockhash: TEST_BLOCKHASH,
+                lastValidBlockHeight: 100,
+              },
+            },
+          }),
+        );
+      }
+      if (body.method === "getSlot") {
+        return new Response(
+          JSON.stringify({ jsonrpc: "2.0", id: body.id, result: currentSlot }),
+        );
+      }
+      if (body.method === "getSignatureStatuses") {
+        return new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: {
+              context: { slot: currentSlot },
+              value: [{ confirmationStatus: "confirmed", err: null }],
+            },
+          }),
+        );
+      }
       return new Response(
         JSON.stringify({
           jsonrpc: "2.0",
           id: body.id,
-          result: {
-            context: { slot: currentSlot },
-            value: [{ confirmationStatus: "confirmed", err: null }],
-          },
+          error: { code: -32601, message: `Method not found: ${body.method}` },
         }),
       );
-    }
-    return new Response(
-      JSON.stringify({
-        jsonrpc: "2.0",
-        id: body.id,
-        error: { code: -32601, message: `Method not found: ${body.method}` },
-      }),
-    );
-  });
+    },
+  );
   globalThis.fetch = fetchMock as typeof fetch;
   return { calls };
 }
@@ -176,10 +201,12 @@ beforeEach(async () => {
   TEST_FEE_PAYER = sponsorKp.address;
   // Default stub: session-key lookup resolves to role id 7.
   stubSwig = {
-    findRoleBySessionKey: () => ({ id: 7 }),
+    findRoleBySessionKey: () => ({ id: 7, isSessionBased: () => true }),
     findRolesByAuthorityAddress: () => [],
+    findRolesByEd25519SignerPk: () => [],
   };
   getSignInstructionsArgs = [];
+  returnedSignInstructions = [swigInstruction()];
 });
 afterEach(() => {
   globalThis.fetch = originalFetch;
@@ -201,6 +228,7 @@ describe("account.send (session)", () => {
     const { calls } = setupHappyPath();
     const client = makeClient();
     const session = await makeSession();
+    returnedSignInstructions = [signerInstruction(session.signer.address)];
     const account = await attachAccount({
       wallet: makeWallet(),
       client,
@@ -248,6 +276,7 @@ describe("account.send (session)", () => {
     setupHappyPath({ currentSlot: 2_000_000 });
     const client = makeClient();
     const session = await makeSession(1_000n); // expires well before currentSlot
+    returnedSignInstructions = [signerInstruction(session.signer.address)];
     const account = await attachAccount({
       wallet: makeWallet(),
       client,
@@ -266,6 +295,7 @@ describe("account.send (session)", () => {
     const { calls } = setupHappyPath();
     const client = makeClient();
     const session = await makeSession();
+    returnedSignInstructions = [signerInstruction(session.signer.address)];
     const account = await attachAccount({
       wallet: makeWallet(),
       client,
@@ -292,15 +322,54 @@ describe("account.send (session)", () => {
     expect(forwardedIxs[0].accounts?.[1]?.address).toBe(to);
 
     expect(result.signature).toBe(TEST_SIGNATURE);
-    expect(
-      calls.some((c) => c.method === "zd_sponsorSolanaTransaction"),
-    ).toBe(true);
+    expect(calls.some((c) => c.method === "zd_sponsorSolanaTransaction")).toBe(
+      true,
+    );
   });
 
-  it("throws a clear 'not yet supported' error for signWith.kind='passkey'", async () => {
-    // signWith is typed wide (SessionKey | {kind:'passkey'} |
-    // {kind:'ed25519'; signer}) so consumers can write dispatch code now;
-    // the non-session branches throw at runtime until selectRoleFor lands.
+  it("routes signWith.kind='passkey' through the direct passkey role", async () => {
+    const { calls } = setupHappyPath({ currentSlot: 321 });
+    stubSwig = {
+      findRoleBySessionKey: () => null,
+      findRolesByAuthorityAddress: (pubkey) =>
+        pubkey === PASSKEY_PUBLIC_KEY
+          ? [
+              { id: 7, isSessionBased: () => true },
+              { id: 8, isSessionBased: () => false },
+            ]
+          : [],
+      findRolesByEd25519SignerPk: () => [],
+    };
+    const client = makeClient();
+    const account = await attachAccount({
+      wallet: makeWallet(),
+      client,
+    });
+
+    const result = await account.send({
+      signWith: { kind: "passkey", signer: makePasskeySigner() },
+      instructions: [],
+      confirm: false,
+    });
+
+    const [, roleId, , , options] = getSignInstructionsArgs as [
+      unknown,
+      number,
+      unknown[],
+      boolean,
+      { currentSlot: bigint; payer: Address; signingFn: unknown },
+    ];
+    expect(roleId).toBe(8);
+    expect(options.currentSlot).toBe(321n);
+    expect(options.payer).toBe(TEST_FEE_PAYER);
+    expect(typeof options.signingFn).toBe("function");
+    expect(result.signature).toBe(TEST_SIGNATURE);
+    expect(calls.some((c) => c.method === "zd_sponsorSolanaTransaction")).toBe(
+      true,
+    );
+  });
+
+  it("rejects passkey signers that do not match the attached wallet", async () => {
     setupHappyPath();
     const client = makeClient();
     const account = await attachAccount({
@@ -310,17 +379,121 @@ describe("account.send (session)", () => {
 
     await expect(
       account.send({
-        signWith: { kind: "passkey" },
+        signWith: {
+          kind: "passkey",
+          signer: makePasskeySigner(
+            new Uint8Array([2, ...new Array(32).fill(9)]),
+          ),
+        },
         instructions: [],
         confirm: false,
       }),
-    ).rejects.toThrow(/not yet supported|passkey/i);
+    ).rejects.toThrow(/does not match/i);
   });
 
-  it("throws a clear 'not yet supported' error for signWith.kind='ed25519'", async () => {
+  it("rejects passkey roles that require a non-sponsor signature", async () => {
+    setupHappyPath();
+    stubSwig = {
+      findRoleBySessionKey: () => null,
+      findRolesByAuthorityAddress: (pubkey) =>
+        pubkey === PASSKEY_PUBLIC_KEY
+          ? [{ id: 8, isSessionBased: () => false }]
+          : [],
+      findRolesByEd25519SignerPk: () => [],
+    };
+    returnedSignInstructions = [
+      signerInstruction(address("Session111111111111111111111111111111111111")),
+    ];
+    const client = makeClient();
+    const account = await attachAccount({
+      wallet: makeWallet(),
+      client,
+    });
+
+    await expect(
+      account.send({
+        signWith: { kind: "passkey", signer: makePasskeySigner() },
+        instructions: [],
+        confirm: false,
+      }),
+    ).rejects.toThrow(/unsupported non-sponsor signature/i);
+  });
+
+  it("rejects ambiguous direct passkey roles", async () => {
+    setupHappyPath();
+    stubSwig = {
+      findRoleBySessionKey: () => null,
+      findRolesByAuthorityAddress: (pubkey) =>
+        pubkey === PASSKEY_PUBLIC_KEY
+          ? [
+              { id: 8, isSessionBased: () => false },
+              { id: 9, isSessionBased: () => false },
+            ]
+          : [],
+      findRolesByEd25519SignerPk: () => [],
+    };
+    const client = makeClient();
+    const account = await attachAccount({
+      wallet: makeWallet(),
+      client,
+    });
+
+    await expect(
+      account.send({
+        signWith: { kind: "passkey", signer: makePasskeySigner() },
+        instructions: [],
+        confirm: false,
+      }),
+    ).rejects.toThrow(/expected exactly one direct passkey role/i);
+  });
+
+  it("routes signWith.kind='ed25519' through the matching normal Ed25519 role", async () => {
     setupHappyPath();
     const client = makeClient();
     const ed25519Signer = await generateKeyPairSigner();
+    returnedSignInstructions = [signerInstruction(ed25519Signer.address)];
+    stubSwig = {
+      findRoleBySessionKey: () => null,
+      findRolesByAuthorityAddress: () => [],
+      findRolesByEd25519SignerPk: (signer) =>
+        signer === ed25519Signer.address
+          ? [
+              { id: 10, isSessionBased: () => true },
+              { id: 11, isSessionBased: () => false },
+            ]
+          : [],
+    };
+    const account = await attachAccount({
+      wallet: makeWallet(),
+      client,
+    });
+
+    const result = await account.send({
+      signWith: { kind: "ed25519", signer: ed25519Signer },
+      instructions: [],
+      confirm: false,
+    });
+
+    const [, roleId] = getSignInstructionsArgs as [
+      unknown,
+      number,
+      unknown[],
+      boolean,
+      unknown,
+    ];
+    expect(roleId).toBe(11);
+    expect(result.signature).toBe(TEST_SIGNATURE);
+  });
+
+  it("throws when no normal Ed25519 role matches", async () => {
+    setupHappyPath();
+    const client = makeClient();
+    const ed25519Signer = await generateKeyPairSigner();
+    stubSwig = {
+      findRoleBySessionKey: () => null,
+      findRolesByAuthorityAddress: () => [],
+      findRolesByEd25519SignerPk: () => [],
+    };
     const account = await attachAccount({
       wallet: makeWallet(),
       client,
@@ -332,7 +505,7 @@ describe("account.send (session)", () => {
         instructions: [],
         confirm: false,
       }),
-    ).rejects.toThrow(/not yet supported|ed25519/i);
+    ).rejects.toThrow(/no normal Ed25519 role/i);
   });
 
   it("throws a clear error when no role is registered for the session key", async () => {
@@ -340,6 +513,7 @@ describe("account.send (session)", () => {
     stubSwig = {
       findRoleBySessionKey: () => null,
       findRolesByAuthorityAddress: () => [],
+      findRolesByEd25519SignerPk: () => [],
     };
     const client = makeClient();
     const session = await makeSession();
@@ -366,6 +540,7 @@ describe("account.send (session)", () => {
     const { calls } = setupHappyPath();
     const client = makeClient();
     const session1 = await makeSession();
+    returnedSignInstructions = [signerInstruction(session1.signer.address)];
     const account = await attachAccount({
       wallet: makeWallet(),
       client,
@@ -379,6 +554,7 @@ describe("account.send (session)", () => {
     // Fresh session for the second send so findRoleBySessionKey matches its
     // address; the cache-reuse claim is independent of the role lookup.
     const session2 = await makeSession();
+    returnedSignInstructions = [signerInstruction(session2.signer.address)];
     await account.send({
       signWith: session2,
       instructions: [],
@@ -398,6 +574,7 @@ describe("account.send (session)", () => {
     const { calls } = setupHappyPath();
     const client = makeClient();
     const session = await makeSession();
+    returnedSignInstructions = [signerInstruction(session.signer.address)];
     const account = await attachAccount({
       wallet: makeWallet(),
       client,
