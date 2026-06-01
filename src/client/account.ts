@@ -47,11 +47,19 @@ export interface PasskeyAccount {
   readonly credentialId: Uint8Array;
   readonly publicKeyBytes: Uint8Array;
   /**
-   * Build a SOL transfer instruction sourced from `depositAddress`.
-   * Must be wrapped through `account.send(...)` so the swig sign CPI
-   * satisfies the PDA's signer requirement.
+   * Send SOL from this account's `depositAddress` to `to`. Wraps the
+   * system-program transfer in the swig sign CPI and broadcasts through
+   * the sponsor. Single-call convenience for the dominant use case —
+   * for multi-instruction sends, build the inner ix with the exported
+   * `getSwigTransferSolInstruction({ from: account.depositAddress, ... })`
+   * helper and pass it through `account.send({...})` directly.
    */
-  transferSol(params: { to: Address; lamports: bigint }): IInstruction;
+  transferSol(params: {
+    to: Address;
+    lamports: bigint;
+    signWith: SessionKey;
+    confirm?: SignatureConfirmationOptions | false;
+  }): Promise<AccountSendResult>;
   /**
    * Wrap raw inner instructions with the swig sign CPI for the supplied
    * authority and broadcast through the sponsor. Delegates to
@@ -69,51 +77,59 @@ export async function attachAccount(
   const depositAddress = await getSwigWalletAddress(swig);
   const walletAddress = wallet.address;
 
+  const send = async ({
+    signWith,
+    instructions,
+    confirm,
+  }: AccountSendParams): Promise<AccountSendResult> => {
+    const [currentSwig, currentSlot, feePayer] = await Promise.all([
+      fetchSwig(client.solanaRpc, walletAddress),
+      client.solanaRpc.getSlot().send(),
+      client.getFeePayer(),
+    ]);
+
+    if (currentSlot >= signWith.expiresAtSlot) {
+      throw new SessionExpiredError(currentSlot, signWith.expiresAtSlot);
+    }
+
+    const role = currentSwig.findRoleBySessionKey(signWith.signer.address);
+    if (!role) {
+      throw new Error(
+        `no session role found for ${signWith.signer.address} on swig ${walletAddress}`,
+      );
+    }
+
+    const swigIxs = await getSignInstructions(
+      currentSwig,
+      role.id,
+      instructions as KitInstruction[],
+      false,
+      { payer: feePayer },
+    );
+
+    // Pin `feePayer` so `sponsorAndSend` doesn't double-fetch the cached
+    // value and the swig CPI's embedded payer stays in lockstep with the
+    // transaction's actual fee payer (the swig program checks this).
+    return client.sponsorAndSend({
+      instructions: swigIxs as IInstruction[],
+      signers: [signWith.signer],
+      feePayer,
+      confirm,
+    });
+  };
+
   return {
     address: walletAddress,
     depositAddress,
     credentialId: wallet.credentialId,
     publicKeyBytes: wallet.publicKeyBytes,
-    transferSol({ to, lamports }) {
-      return getSwigTransferSolInstruction({
-        from: depositAddress,
-        to,
-        lamports,
-      });
-    },
-    async send({ signWith, instructions, confirm }) {
-      const [currentSwig, currentSlot, feePayer] = await Promise.all([
-        fetchSwig(client.solanaRpc, walletAddress),
-        client.solanaRpc.getSlot().send(),
-        client.getFeePayer(),
-      ]);
-
-      if (currentSlot >= signWith.expiresAtSlot) {
-        throw new SessionExpiredError(currentSlot, signWith.expiresAtSlot);
-      }
-
-      const role = currentSwig.findRoleBySessionKey(signWith.signer.address);
-      if (!role) {
-        throw new Error(
-          `no session role found for ${signWith.signer.address} on swig ${walletAddress}`,
-        );
-      }
-
-      const swigIxs = await getSignInstructions(
-        currentSwig,
-        role.id,
-        instructions as KitInstruction[],
-        false,
-        { payer: feePayer },
-      );
-
-      // Pin `feePayer` so `sponsorAndSend` doesn't double-fetch the cached
-      // value and the swig CPI's embedded payer stays in lockstep with the
-      // transaction's actual fee payer (the swig program checks this).
-      return client.sponsorAndSend({
-        instructions: swigIxs as IInstruction[],
-        signers: [signWith.signer],
-        feePayer,
+    send,
+    transferSol({ to, lamports, signWith, confirm }) {
+      return send({
+        signWith,
+        instructions: [
+          getSwigTransferSolInstruction({ from: depositAddress, to, lamports }),
+        ],
         confirm,
       });
     },

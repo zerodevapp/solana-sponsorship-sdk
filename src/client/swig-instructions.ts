@@ -20,9 +20,10 @@ export type SwigTransferSolParams = {
  * (the swig deposit address) marked as WRITABLE_SIGNER. The swig program's
  * signV1 CPI will satisfy the signer requirement at runtime.
  *
- * Use this instead of `@solana-program/system`'s `getTransferSolInstruction`
- * for swig-inner SOL transfers, since the latter requires a TransactionSigner
- * (which a PDA cannot be).
+ * Power-user escape hatch — prefer `account.transferSol({to, lamports,
+ * signWith})` which builds this internally and broadcasts in one call.
+ * Use the raw helper only when you genuinely need multi-instruction
+ * composition through `account.send({ instructions: [...] })`.
  */
 export function getSwigTransferSolInstruction(
   params: SwigTransferSolParams,

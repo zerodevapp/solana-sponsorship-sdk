@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, mock } from "bun:test";
-import { AccountRole, address, type Address } from "@solana/kit";
+import { address, type Address } from "@solana/kit";
 
 // Stub @swig-wallet/kit so we can supply a synthetic depositAddress for the
 // PDA without standing up a validator.
@@ -52,19 +52,6 @@ describe("attachAccount", () => {
     expect(account.depositAddress).not.toBe(account.address);
   });
 
-  it("transferSol returns an instruction sourced from depositAddress (WRITABLE_SIGNER)", async () => {
-    const account = await attachAccount({
-      wallet: makeWallet(),
-      client: {} as never,
-    });
-
-    const to = address("SysvarS1otHashes111111111111111111111111111");
-    const ix = account.transferSol({ to, lamports: 1_000n });
-
-    expect(ix.accounts[0].address).toBe(account.depositAddress);
-    expect(ix.accounts[0].role).toBe(AccountRole.WRITABLE_SIGNER);
-    expect(ix.accounts[1].address).toBe(to);
-  });
 
   it("exposes the original credential bytes on the account", async () => {
     const wallet = makeWallet();

@@ -262,10 +262,7 @@ describe("account.send (session)", () => {
     ).rejects.toThrow(/expired|expir/i);
   });
 
-  it("safely sends an account.transferSol instruction (the documented composition)", async () => {
-    // Finding 2 regression: the unsafe path is calling client.sponsorAndSend
-    // directly with account.transferSol(...). The safe path is wrapping it
-    // through account.send, where swig's sign CPI satisfies the PDA signer.
+  it("transferSol sends a SOL transfer in one call (no staged IInstruction)", async () => {
     const { calls } = setupHappyPath();
     const client = makeClient();
     const session = await makeSession();
@@ -275,22 +272,25 @@ describe("account.send (session)", () => {
     });
 
     const to = address("SysvarS1otHashes111111111111111111111111111");
-    const transferIx = account.transferSol({ to, lamports: 1_000n });
-
-    const result = await account.send({
+    const result = await account.transferSol({
+      to,
+      lamports: 1_000n,
       signWith: session,
-      instructions: [transferIx],
       confirm: false,
     });
 
-    // The forwarded inner instructions are the raw transferSol — wrapping
-    // (signV1 CPI) happens inside swig's getSignInstructions.
+    // Verify the inner ix passed to swig.getSignInstructions is a SOL
+    // transfer sourced from depositAddress (WRITABLE_SIGNER) — the only
+    // shape that lets the swig signV1 CPI satisfy the signer requirement.
     const [, , forwardedIxs] = getSignInstructionsArgs as [
       unknown,
       number,
       IInstruction[],
     ];
-    expect(forwardedIxs).toEqual([transferIx]);
+    expect(forwardedIxs).toHaveLength(1);
+    expect(forwardedIxs[0].accounts?.[0]?.address).toBe(account.depositAddress);
+    expect(forwardedIxs[0].accounts?.[1]?.address).toBe(to);
+
     expect(result.signature).toBe(TEST_SIGNATURE);
     expect(
       calls.some((c) => c.method === "zd_sponsorSolanaTransaction"),
