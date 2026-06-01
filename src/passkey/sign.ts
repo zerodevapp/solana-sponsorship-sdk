@@ -1,12 +1,12 @@
-import {
-  type Address,
-  type Transaction,
-} from "@solana/kit";
+import { type Transaction } from "@solana/kit";
 import { fetchSwig, getSignInstructions } from "@swig-wallet/kit";
 import type { KitInstruction } from "@swig-wallet/lib";
 
 import { compileWithSponsor } from "./compile.js";
-import { requirePasskeyRoleId } from "./role.js";
+import { requireDirectPasskeyRoleId } from "./role.js";
+import {
+  assertInstructionsOnlyRequireSponsorSignature,
+} from "./signature-requirements.js";
 import { passkeySignerToSigningFn } from "./signing-fn.js";
 import type { BuildPasskeySignedTransactionParams } from "./types.js";
 
@@ -18,7 +18,7 @@ export async function buildPasskeySignedTransaction(
   const currentSlot = await params.solanaRpc.getSlot().send();
 
   const swig = await fetchSwig(params.solanaRpc, params.wallet);
-  const roleId = requirePasskeyRoleId(swig, params.signer, params.wallet);
+  const roleId = requireDirectPasskeyRoleId(swig, params.signer, params.wallet);
 
   const swigIxs = await getSignInstructions(
     swig,
@@ -32,6 +32,12 @@ export async function buildPasskeySignedTransaction(
     },
   );
 
+  assertInstructionsOnlyRequireSponsorSignature(
+    swigIxs,
+    sponsor,
+    "This usually means the swig role resolved to a session-authority signing path; use account.send (via attachAccount) with a session key, or create a direct Secp256r1 authority for passkey signV1.",
+  );
+
   const transaction = await compileWithSponsor({
     feePayer: sponsor,
     instructions: swigIxs,
@@ -39,23 +45,5 @@ export async function buildPasskeySignedTransaction(
     extraSigner: null,
   });
 
-  assertOnlySponsorSignatureRequired(transaction, sponsor);
   return transaction;
-}
-
-function assertOnlySponsorSignatureRequired(
-  transaction: Transaction,
-  sponsor: Address,
-): void {
-  const extraSigners = Object.keys(transaction.signatures).filter(
-    (address) => address !== sponsor,
-  );
-  if (extraSigners.length === 0) return;
-
-  const signerList = extraSigners.join(", ");
-  throw new Error(
-    `passkey-signed transaction requires unsupported non-sponsor signature(s): ${signerList}. ` +
-      "This usually means the swig role resolved to a session-authority signing path; " +
-      "use account.send (via attachAccount) with a session key, or create a direct Secp256r1 authority for passkey signV1.",
-  );
 }

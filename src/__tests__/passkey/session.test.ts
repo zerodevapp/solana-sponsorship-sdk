@@ -197,6 +197,6 @@ describe("createSessionKey", () => {
         sponsorshipRpc: makeSponsorshipRpc({ feePayer: SPONSOR }),
         solanaRpc: mockSolanaRpc({ slot: 100n }),
       }),
-    ).rejects.toThrow(/no role found for passkey/i);
+    ).rejects.toThrow(/no passkey role/i);
   });
 });

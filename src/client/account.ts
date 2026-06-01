@@ -3,12 +3,7 @@ import {
   type IInstruction,
   type KeyPairSigner,
 } from "@solana/kit";
-import {
-  fetchSwig,
-  getSignInstructions,
-  getSwigWalletAddress,
-} from "@swig-wallet/kit";
-import type { KitInstruction } from "@swig-wallet/lib";
+import { fetchSwig, getSwigWalletAddress } from "@swig-wallet/kit";
 
 import type {
   PasskeySigner,
@@ -17,10 +12,7 @@ import type {
   SignatureConfirmationOptions,
 } from "../passkey/types.js";
 
-import {
-  assertPasskeyRequiresOnlySponsorSignature,
-  resolveAccountSigningPlan,
-} from "./account-signing.js";
+import { buildAccountSignInstructions } from "./account-signing.js";
 import { getSwigTransferSolInstruction } from "./swig-instructions.js";
 import type { SponsorAndSendResult } from "./sponsor-and-send.js";
 // Type-only import — erased at compile time, no runtime cycle.
@@ -29,7 +21,6 @@ import type { ZeroDevSponsorClient } from "./index.js";
 export type AttachAccountParams = {
   wallet: PasskeyWallet;
   client: ZeroDevSponsorClient;
-  passkeySigner?: PasskeySigner;
 };
 
 /**
@@ -37,8 +28,7 @@ export type AttachAccountParams = {
  */
 export type SignWith =
   | SessionKey
-  | "passkey"
-  | { kind: "passkey"; signer?: PasskeySigner }
+  | { kind: "passkey"; signer: PasskeySigner }
   | { kind: "ed25519"; signer: KeyPairSigner };
 
 export type AccountSendParams = {
@@ -82,7 +72,7 @@ export interface PasskeyAccount {
 export async function attachAccount(
   params: AttachAccountParams,
 ): Promise<PasskeyAccount> {
-  const { client, passkeySigner, wallet } = params;
+  const { client, wallet } = params;
   const swig = await fetchSwig(client.solanaRpc, wallet.address);
   const depositAddress = await getSwigWalletAddress(swig);
   const walletAddress = wallet.address;
@@ -98,36 +88,21 @@ export async function attachAccount(
       client.getFeePayer(),
     ]);
     const currentSlotBigint = BigInt(currentSlot);
-    const signingPlan = resolveAccountSigningPlan({
+    const signedInstructions = await buildAccountSignInstructions({
       signWith,
-      defaultPasskeySigner: passkeySigner,
+      instructions,
       currentSwig,
       currentSlot: currentSlotBigint,
       feePayer,
       wallet,
     });
 
-    const swigIxs = await getSignInstructions(
-      currentSwig,
-      signingPlan.roleId,
-      instructions as KitInstruction[],
-      false,
-      signingPlan.options,
-    );
-
-    if (signingPlan.requiresSponsorOnlySignatures) {
-      assertPasskeyRequiresOnlySponsorSignature(
-        swigIxs as IInstruction[],
-        feePayer,
-      );
-    }
-
     // Pin `feePayer` so `sponsorAndSend` doesn't double-fetch the cached
     // value and the swig CPI's embedded payer stays in lockstep with the
     // transaction's actual fee payer (the swig program checks this).
     return client.sponsorAndSend({
-      instructions: swigIxs as IInstruction[],
-      signers: signingPlan.signers,
+      instructions: signedInstructions.instructions,
+      signers: signedInstructions.signers,
       feePayer,
       confirm,
     });

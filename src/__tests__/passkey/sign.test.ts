@@ -5,7 +5,11 @@ import { AccountRole, address, type Address } from "@solana/kit";
 // We need to fake fetchSwig and getSignInstructions so we can verify the
 // wiring around them (sponsor as payer, currentSlot, signingFn) without
 // constructing a real swig account.
-type FakeRole = { id: number; authority: { publicKeyBytes: Uint8Array } };
+type FakeRole = {
+  id: number;
+  authority: { publicKeyBytes: Uint8Array };
+  isSessionBased: () => boolean;
+};
 type FakeSwig = {
   findRolesByAuthorityAddress: (pubkey: Uint8Array) => FakeRole[];
 };
@@ -44,8 +48,17 @@ const WALLET = address("So11111111111111111111111111111111111111112");
 function makeStubSwigWithRole(passkeyPub: Uint8Array, roleId: number): FakeSwig {
   return {
     findRolesByAuthorityAddress: (pubkey) => {
-      if (pubkey.length === passkeyPub.length && pubkey.every((b, i) => b === passkeyPub[i])) {
-        return [{ id: roleId, authority: { publicKeyBytes: pubkey } }];
+      if (
+        pubkey.length === passkeyPub.length &&
+        pubkey.every((b, i) => b === passkeyPub[i])
+      ) {
+        return [
+          {
+            id: roleId,
+            authority: { publicKeyBytes: pubkey },
+            isSessionBased: () => false,
+          },
+        ];
       }
       return [];
     },
@@ -108,6 +121,43 @@ describe("buildPasskeySignedTransaction", () => {
     expect(typeof options.signingFn).toBe("function");
   });
 
+  it("selects the direct passkey role when a session passkey role also matches", async () => {
+    const passkeyPub = testPasskeyKeypair().publicKey;
+    stubSwig = {
+      findRolesByAuthorityAddress: (pubkey) => {
+        if (
+          pubkey.length !== passkeyPub.length ||
+          !pubkey.every((b, i) => b === passkeyPub[i])
+        ) {
+          return [];
+        }
+        return [
+          {
+            id: 4,
+            authority: { publicKeyBytes: pubkey },
+            isSessionBased: () => true,
+          },
+          {
+            id: 5,
+            authority: { publicKeyBytes: pubkey },
+            isSessionBased: () => false,
+          },
+        ];
+      },
+    };
+
+    await buildPasskeySignedTransaction({
+      wallet: WALLET,
+      signer: makeSigner(passkeyPub),
+      sponsorshipRpc: mockSponsorshipRpc({ feePayer: SPONSOR }),
+      solanaRpc: mockSolanaRpc({ slot: 200n }),
+      innerInstructions: [],
+    });
+
+    const [, roleId] = getSignInstructionsArgs as [unknown, number];
+    expect(roleId).toBe(5);
+  });
+
   it("returns a compiled transaction whose sponsor sig slot is empty (server fills it)", async () => {
     const passkeyPub = testPasskeyKeypair().publicKey;
     stubSwig = makeStubSwigWithRole(passkeyPub, 0);
@@ -137,7 +187,7 @@ describe("buildPasskeySignedTransaction", () => {
         solanaRpc: mockSolanaRpc(),
         innerInstructions: [],
       }),
-    ).rejects.toThrow(/no role found for passkey/i);
+    ).rejects.toThrow(/no direct passkey role/i);
   });
 
   it("throws when the passkey path resolves to a transaction needing a non-sponsor signature", async () => {

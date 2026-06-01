@@ -23,7 +23,7 @@ type FakeSwig = {
 
 let stubSwig: FakeSwig;
 let getSignInstructionsArgs: unknown[];
-let currentAuthoritySignerAddress: Address | null;
+let returnedSignInstructions: IInstruction[];
 
 mock.module("@swig-wallet/kit", () => {
   return {
@@ -46,29 +46,7 @@ mock.module("@swig-wallet/kit", () => {
         withSubAccount,
         options,
       ];
-      // Direct passkey signing carries its authorization in the swig
-      // precompile payload, so no local Ed25519 signer is required.
-      if (!currentAuthoritySignerAddress) {
-        return [
-          {
-            programAddress: SWIG_PROGRAM,
-            accounts: [],
-            data: new Uint8Array([0xab]),
-          },
-        ];
-      }
-      return [
-        {
-          programAddress: SWIG_PROGRAM,
-          accounts: [
-            {
-              address: currentAuthoritySignerAddress,
-              role: AccountRole.READONLY_SIGNER,
-            },
-          ],
-          data: new Uint8Array([0xab]),
-        },
-      ];
+      return returnedSignInstructions;
     },
   };
 });
@@ -98,8 +76,21 @@ function makeWallet(): PasskeyWallet {
 
 async function makeSession(expiresAtSlot = 1_000_000n): Promise<SessionKey> {
   const signer = await generateKeyPairSigner();
-  currentAuthoritySignerAddress = signer.address;
   return { signer, expiresAtSlot };
+}
+
+function swigInstruction(accounts: IInstruction["accounts"] = []): IInstruction {
+  return {
+    programAddress: SWIG_PROGRAM,
+    accounts,
+    data: new Uint8Array([0xab]),
+  };
+}
+
+function signerInstruction(signer: Address): IInstruction {
+  return swigInstruction([
+    { address: signer, role: AccountRole.READONLY_SIGNER },
+  ]);
 }
 
 function makePasskeySigner(publicKeyBytes = PASSKEY_PUBLIC_KEY): PasskeySigner {
@@ -215,7 +206,7 @@ beforeEach(async () => {
     findRolesByEd25519SignerPk: () => [],
   };
   getSignInstructionsArgs = [];
-  currentAuthoritySignerAddress = null;
+  returnedSignInstructions = [swigInstruction()];
 });
 afterEach(() => {
   globalThis.fetch = originalFetch;
@@ -237,6 +228,7 @@ describe("account.send (session)", () => {
     const { calls } = setupHappyPath();
     const client = makeClient();
     const session = await makeSession();
+    returnedSignInstructions = [signerInstruction(session.signer.address)];
     const account = await attachAccount({
       wallet: makeWallet(),
       client,
@@ -284,6 +276,7 @@ describe("account.send (session)", () => {
     setupHappyPath({ currentSlot: 2_000_000 });
     const client = makeClient();
     const session = await makeSession(1_000n); // expires well before currentSlot
+    returnedSignInstructions = [signerInstruction(session.signer.address)];
     const account = await attachAccount({
       wallet: makeWallet(),
       client,
@@ -302,6 +295,7 @@ describe("account.send (session)", () => {
     const { calls } = setupHappyPath();
     const client = makeClient();
     const session = await makeSession();
+    returnedSignInstructions = [signerInstruction(session.signer.address)];
     const account = await attachAccount({
       wallet: makeWallet(),
       client,
@@ -350,11 +344,10 @@ describe("account.send (session)", () => {
     const account = await attachAccount({
       wallet: makeWallet(),
       client,
-      passkeySigner: makePasskeySigner(),
     });
 
     const result = await account.send({
-      signWith: { kind: "passkey" },
+      signWith: { kind: "passkey", signer: makePasskeySigner() },
       instructions: [],
       confirm: false,
     });
@@ -376,11 +369,89 @@ describe("account.send (session)", () => {
     );
   });
 
+  it("rejects passkey signers that do not match the attached wallet", async () => {
+    setupHappyPath();
+    const client = makeClient();
+    const account = await attachAccount({
+      wallet: makeWallet(),
+      client,
+    });
+
+    await expect(
+      account.send({
+        signWith: {
+          kind: "passkey",
+          signer: makePasskeySigner(
+            new Uint8Array([2, ...new Array(32).fill(9)]),
+          ),
+        },
+        instructions: [],
+        confirm: false,
+      }),
+    ).rejects.toThrow(/does not match/i);
+  });
+
+  it("rejects passkey roles that require a non-sponsor signature", async () => {
+    setupHappyPath();
+    stubSwig = {
+      findRoleBySessionKey: () => null,
+      findRolesByAuthorityAddress: (pubkey) =>
+        pubkey === PASSKEY_PUBLIC_KEY
+          ? [{ id: 8, isSessionBased: () => false }]
+          : [],
+      findRolesByEd25519SignerPk: () => [],
+    };
+    returnedSignInstructions = [
+      signerInstruction(address("Session111111111111111111111111111111111111")),
+    ];
+    const client = makeClient();
+    const account = await attachAccount({
+      wallet: makeWallet(),
+      client,
+    });
+
+    await expect(
+      account.send({
+        signWith: { kind: "passkey", signer: makePasskeySigner() },
+        instructions: [],
+        confirm: false,
+      }),
+    ).rejects.toThrow(/unsupported non-sponsor signature/i);
+  });
+
+  it("rejects ambiguous direct passkey roles", async () => {
+    setupHappyPath();
+    stubSwig = {
+      findRoleBySessionKey: () => null,
+      findRolesByAuthorityAddress: (pubkey) =>
+        pubkey === PASSKEY_PUBLIC_KEY
+          ? [
+              { id: 8, isSessionBased: () => false },
+              { id: 9, isSessionBased: () => false },
+            ]
+          : [],
+      findRolesByEd25519SignerPk: () => [],
+    };
+    const client = makeClient();
+    const account = await attachAccount({
+      wallet: makeWallet(),
+      client,
+    });
+
+    await expect(
+      account.send({
+        signWith: { kind: "passkey", signer: makePasskeySigner() },
+        instructions: [],
+        confirm: false,
+      }),
+    ).rejects.toThrow(/expected exactly one direct passkey role/i);
+  });
+
   it("routes signWith.kind='ed25519' through the matching normal Ed25519 role", async () => {
     setupHappyPath();
     const client = makeClient();
     const ed25519Signer = await generateKeyPairSigner();
-    currentAuthoritySignerAddress = ed25519Signer.address;
+    returnedSignInstructions = [signerInstruction(ed25519Signer.address)];
     stubSwig = {
       findRoleBySessionKey: () => null,
       findRolesByAuthorityAddress: () => [],
@@ -412,6 +483,29 @@ describe("account.send (session)", () => {
     ];
     expect(roleId).toBe(11);
     expect(result.signature).toBe(TEST_SIGNATURE);
+  });
+
+  it("throws when no normal Ed25519 role matches", async () => {
+    setupHappyPath();
+    const client = makeClient();
+    const ed25519Signer = await generateKeyPairSigner();
+    stubSwig = {
+      findRoleBySessionKey: () => null,
+      findRolesByAuthorityAddress: () => [],
+      findRolesByEd25519SignerPk: () => [],
+    };
+    const account = await attachAccount({
+      wallet: makeWallet(),
+      client,
+    });
+
+    await expect(
+      account.send({
+        signWith: { kind: "ed25519", signer: ed25519Signer },
+        instructions: [],
+        confirm: false,
+      }),
+    ).rejects.toThrow(/no normal Ed25519 role/i);
   });
 
   it("throws a clear error when no role is registered for the session key", async () => {
@@ -446,6 +540,7 @@ describe("account.send (session)", () => {
     const { calls } = setupHappyPath();
     const client = makeClient();
     const session1 = await makeSession();
+    returnedSignInstructions = [signerInstruction(session1.signer.address)];
     const account = await attachAccount({
       wallet: makeWallet(),
       client,
@@ -459,6 +554,7 @@ describe("account.send (session)", () => {
     // Fresh session for the second send so findRoleBySessionKey matches its
     // address; the cache-reuse claim is independent of the role lookup.
     const session2 = await makeSession();
+    returnedSignInstructions = [signerInstruction(session2.signer.address)];
     await account.send({
       signWith: session2,
       instructions: [],
@@ -478,6 +574,7 @@ describe("account.send (session)", () => {
     const { calls } = setupHappyPath();
     const client = makeClient();
     const session = await makeSession();
+    returnedSignInstructions = [signerInstruction(session.signer.address)];
     const account = await attachAccount({
       wallet: makeWallet(),
       client,
