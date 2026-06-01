@@ -1,46 +1,43 @@
 import {
-  getBase64EncodedWireTransaction,
   type Address,
   type IInstruction,
-  type Rpc,
-  type SolanaRpcApi,
 } from "@solana/kit";
-import { fetchSwig, getSwigWalletAddress } from "@swig-wallet/kit";
+import {
+  fetchSwig,
+  getSignInstructions,
+  getSwigWalletAddress,
+} from "@swig-wallet/kit";
+import type { KitInstruction } from "@swig-wallet/lib";
 
-import { buildSessionSignedTransaction } from "../passkey/session.js";
+import { SessionExpiredError } from "../passkey/errors.js";
 import type {
   PasskeyWallet,
   SessionKey,
   SignatureConfirmationOptions,
-  SignatureConfirmationResult,
 } from "../passkey/types.js";
-import {
-  resolveSignatureConfirmationOptions,
-  waitForSignatureConfirmation,
-} from "../passkey/confirmation.js";
-import type { SponsorshipResponse, SponsorshipRpc } from "../sponsorship.js";
 
 import { getSwigTransferSolInstruction } from "./swig-instructions.js";
+import type { SponsorAndSendResult } from "./sponsor-and-send.js";
+// Type-only import — erased at compile time, no runtime cycle.
+import type { ZeroDevSponsorClient } from "./index.js";
 
 export type AttachAccountParams = {
   wallet: PasskeyWallet;
-  solanaRpc: Rpc<SolanaRpcApi>;
-  sponsorshipRpc: SponsorshipRpc;
+  client: ZeroDevSponsorClient;
 };
 
 export type AccountSendParams = {
   /**
    * Authority that approves the inner instructions on the swig wallet.
-   * Today only `SessionKey` is supported; passkey signers will be added.
+   * Today only `SessionKey` is supported; passkey and ed25519-authority
+   * variants will land via `selectRoleFor` in a follow-up.
    */
   signWith: SessionKey;
   instructions: IInstruction[];
   confirm?: SignatureConfirmationOptions | false;
 };
 
-export type AccountSendResult = SponsorshipResponse & {
-  confirmation?: SignatureConfirmationResult;
-};
+export type AccountSendResult = SponsorAndSendResult;
 
 export interface PasskeyAccount {
   /** The swig PDA (the "wallet" — the control account). */
@@ -57,7 +54,9 @@ export interface PasskeyAccount {
   transferSol(params: { to: Address; lamports: bigint }): IInstruction;
   /**
    * Wrap raw inner instructions with the swig sign CPI for the supplied
-   * authority and broadcast through the sponsor.
+   * authority and broadcast through the sponsor. Delegates to
+   * `client.sponsorAndSend`, so the cached fee payer and parallel
+   * blockhash fetch are reused automatically.
    */
   send(params: AccountSendParams): Promise<AccountSendResult>;
 }
@@ -65,15 +64,16 @@ export interface PasskeyAccount {
 export async function attachAccount(
   params: AttachAccountParams,
 ): Promise<PasskeyAccount> {
-  const swig = await fetchSwig(params.solanaRpc, params.wallet.address);
+  const { client, wallet } = params;
+  const swig = await fetchSwig(client.solanaRpc, wallet.address);
   const depositAddress = await getSwigWalletAddress(swig);
-  const walletAddress = params.wallet.address;
+  const walletAddress = wallet.address;
 
   return {
     address: walletAddress,
     depositAddress,
-    credentialId: params.wallet.credentialId,
-    publicKeyBytes: params.wallet.publicKeyBytes,
+    credentialId: wallet.credentialId,
+    publicKeyBytes: wallet.publicKeyBytes,
     transferSol({ to, lamports }) {
       return getSwigTransferSolInstruction({
         from: depositAddress,
@@ -82,29 +82,40 @@ export async function attachAccount(
       });
     },
     async send({ signWith, instructions, confirm }) {
-      const transaction = await buildSessionSignedTransaction({
-        wallet: walletAddress,
-        session: signWith,
-        innerInstructions: instructions,
-        sponsorshipRpc: params.sponsorshipRpc,
-        solanaRpc: params.solanaRpc,
-      });
+      const [currentSwig, currentSlot, feePayer] = await Promise.all([
+        fetchSwig(client.solanaRpc, walletAddress),
+        client.solanaRpc.getSlot().send(),
+        client.getFeePayer(),
+      ]);
 
-      const encoded = getBase64EncodedWireTransaction(transaction);
-      const sponsored = await params.sponsorshipRpc
-        .requestSponsorship([encoded])
-        .send();
+      if (currentSlot >= signWith.expiresAtSlot) {
+        throw new SessionExpiredError(currentSlot, signWith.expiresAtSlot);
+      }
 
-      if (confirm === false) return sponsored;
+      const role = currentSwig.findRoleBySessionKey(signWith.signer.address);
+      if (!role) {
+        throw new Error(
+          `no session role found for ${signWith.signer.address} on swig ${walletAddress}`,
+        );
+      }
 
-      const confirmation = await waitForSignatureConfirmation(
-        params.solanaRpc,
-        sponsored.signature,
-        resolveSignatureConfirmationOptions(
-          typeof confirm === "object" ? confirm : undefined,
-        ),
+      const swigIxs = await getSignInstructions(
+        currentSwig,
+        role.id,
+        instructions as KitInstruction[],
+        false,
+        { payer: feePayer },
       );
-      return { ...sponsored, confirmation };
+
+      // Pin `feePayer` so `sponsorAndSend` doesn't double-fetch the cached
+      // value and the swig CPI's embedded payer stays in lockstep with the
+      // transaction's actual fee payer (the swig program checks this).
+      return client.sponsorAndSend({
+        instructions: swigIxs as IInstruction[],
+        signers: [signWith.signer],
+        feePayer,
+        confirm,
+      });
     },
   };
 }

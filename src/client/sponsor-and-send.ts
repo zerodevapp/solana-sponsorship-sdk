@@ -46,6 +46,14 @@ export type SponsorAndSendParams = {
    * Default: `'confirmed'`.
    */
   confirm?: SignatureConfirmationOptions | false;
+  /**
+   * Optional. Pins the sponsor fee payer to a specific address — typically
+   * one already obtained via the client's cached `getFeePayer()` and reused
+   * by a caller that needs the value upstream (e.g. swig CPI builders that
+   * embed the payer in their wrapped instructions). When omitted, the fee
+   * payer is fetched (cache-aware) via the client's `getFeePayer` thunk.
+   */
+  feePayer?: Address;
 };
 
 export type SponsorAndSendResult = SponsorshipResponse & {
@@ -64,7 +72,7 @@ export async function sponsorAndSend(
   const { instructions, signers = [], externalSign, confirm } = params;
 
   const [feePayerAddr, latestBlockhash] = await Promise.all([
-    getFeePayer(),
+    params.feePayer ?? getFeePayer(),
     solanaRpc.getLatestBlockhash({ commitment: "finalized" }).send(),
   ]);
 
@@ -87,8 +95,6 @@ export async function sponsorAndSend(
   );
 
   // Attach explicit signers to matching account-metas before partial signing.
-  // Without this, signers supplied via the `signers` array — for accounts that
-  // were not built with an inline TransactionSigner — get silently dropped.
   const withSigners =
     signers.length > 0
       ? addSignersToTransactionMessage(signers, withLifetime)

@@ -36,8 +36,7 @@ describe("attachAccount", () => {
   it("returns an account whose address equals the wallet's PDA", async () => {
     const account = await attachAccount({
       wallet: makeWallet(),
-      solanaRpc: {} as never,
-      sponsorshipRpc: {} as never,
+      client: {} as never,
     });
 
     expect(account.address).toBe(WALLET_ADDR);
@@ -46,8 +45,7 @@ describe("attachAccount", () => {
   it("resolves depositAddress to the swig's inner wallet address (where SOL lives)", async () => {
     const account = await attachAccount({
       wallet: makeWallet(),
-      solanaRpc: {} as never,
-      sponsorshipRpc: {} as never,
+      client: {} as never,
     });
 
     expect(account.depositAddress).toBe(DEPOSIT_ADDR);
@@ -57,8 +55,7 @@ describe("attachAccount", () => {
   it("transferSol returns an instruction sourced from depositAddress (WRITABLE_SIGNER)", async () => {
     const account = await attachAccount({
       wallet: makeWallet(),
-      solanaRpc: {} as never,
-      sponsorshipRpc: {} as never,
+      client: {} as never,
     });
 
     const to = address("SysvarS1otHashes111111111111111111111111111");
@@ -73,8 +70,7 @@ describe("attachAccount", () => {
     const wallet = makeWallet();
     const account = await attachAccount({
       wallet,
-      solanaRpc: {} as never,
-      sponsorshipRpc: {} as never,
+      client: {} as never,
     });
 
     expect(account.credentialId).toBe(wallet.credentialId);

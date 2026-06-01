@@ -283,6 +283,24 @@ describe("client.sponsorAndSend", () => {
     expect(sourceSig.some((b) => b !== 0)).toBe(true);
   });
 
+  it("skips the zd_getFeePayer fetch when feePayer is pinned by the caller", async () => {
+    // Used by account.send to avoid double-fetching the cached fee payer:
+    // the caller has already resolved it (e.g. for a swig CPI's payer arg)
+    // and passes it in. sponsorAndSend must honour the pin and skip the wire.
+    const { calls } = setupHappyPath();
+    const { source, ix } = await makeTransferInstruction();
+
+    const pinned = (await generateKeyPairSigner()).address;
+    await makeClient().sponsorAndSend({
+      instructions: [ix],
+      signers: [source],
+      feePayer: pinned,
+      confirm: false,
+    });
+
+    expect(calls.filter((c) => c.method === "zd_getFeePayer")).toHaveLength(0);
+  });
+
   it("supports externalSign: caller signs the wire-encoded message", async () => {
     setupHappyPath();
     const { source, ix } = await makeTransferInstruction();

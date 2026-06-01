@@ -191,8 +191,7 @@ describe("account.send (session)", () => {
     const client = makeClient();
     const account = await attachAccount({
       wallet: makeWallet(),
-      solanaRpc: client.solanaRpc,
-      sponsorshipRpc: client.sponsorshipRpc,
+      client,
     });
 
     expect(typeof account.send).toBe("function");
@@ -204,8 +203,7 @@ describe("account.send (session)", () => {
     const session = await makeSession();
     const account = await attachAccount({
       wallet: makeWallet(),
-      solanaRpc: client.solanaRpc,
-      sponsorshipRpc: client.sponsorshipRpc,
+      client,
     });
 
     const innerIx: IInstruction = {
@@ -252,8 +250,7 @@ describe("account.send (session)", () => {
     const session = await makeSession(1_000n); // expires well before currentSlot
     const account = await attachAccount({
       wallet: makeWallet(),
-      solanaRpc: client.solanaRpc,
-      sponsorshipRpc: client.sponsorshipRpc,
+      client,
     });
 
     await expect(
@@ -274,8 +271,7 @@ describe("account.send (session)", () => {
     const session = await makeSession();
     const account = await attachAccount({
       wallet: makeWallet(),
-      solanaRpc: client.solanaRpc,
-      sponsorshipRpc: client.sponsorshipRpc,
+      client,
     });
 
     const to = address("SysvarS1otHashes111111111111111111111111111");
@@ -311,8 +307,7 @@ describe("account.send (session)", () => {
     const session = await makeSession();
     const account = await attachAccount({
       wallet: makeWallet(),
-      solanaRpc: client.solanaRpc,
-      sponsorshipRpc: client.sponsorshipRpc,
+      client,
     });
 
     await expect(
@@ -322,5 +317,61 @@ describe("account.send (session)", () => {
         confirm: false,
       }),
     ).rejects.toThrow(/session/i);
+  });
+
+  it("issues exactly one zd_getFeePayer across two sends — the cache is honored", async () => {
+    // Regression for the cache-bypass: account.send previously went through a
+    // helper that called sponsorshipRpc.getFeePayer() directly on every send,
+    // bypassing the client's TTL cache. The fix routes the send through
+    // client.sponsorAndSend with the cached payer pinned; we should see
+    // exactly ONE zd_getFeePayer call on the wire across two sends.
+    const { calls } = setupHappyPath();
+    const client = makeClient();
+    const session1 = await makeSession();
+    const account = await attachAccount({
+      wallet: makeWallet(),
+      client,
+    });
+
+    await account.send({
+      signWith: session1,
+      instructions: [],
+      confirm: false,
+    });
+    // Fresh session for the second send so findRoleBySessionKey matches its
+    // address; the cache-reuse claim is independent of the role lookup.
+    const session2 = await makeSession();
+    await account.send({
+      signWith: session2,
+      instructions: [],
+      confirm: false,
+    });
+
+    const feePayerCalls = calls.filter((c) => c.method === "zd_getFeePayer");
+    expect(feePayerCalls).toHaveLength(1);
+  });
+
+  it("issues exactly one zd_getFeePayer per send — no double-fetch through sponsorAndSend", async () => {
+    // Regression for the double-fetch case: account.send fetches the fee payer
+    // via client.getFeePayer() and then hands it to client.sponsorAndSend via
+    // the `feePayer` pin so sponsorAndSend skips its own fetch. Without the
+    // pin, a fresh client (empty cache) would hit zd_getFeePayer twice on the
+    // first send.
+    const { calls } = setupHappyPath();
+    const client = makeClient();
+    const session = await makeSession();
+    const account = await attachAccount({
+      wallet: makeWallet(),
+      client,
+    });
+
+    await account.send({
+      signWith: session,
+      instructions: [],
+      confirm: false,
+    });
+
+    const feePayerCalls = calls.filter((c) => c.method === "zd_getFeePayer");
+    expect(feePayerCalls).toHaveLength(1);
   });
 });

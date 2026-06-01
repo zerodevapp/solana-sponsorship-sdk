@@ -1,11 +1,5 @@
 import { describe, it, expect, mock, beforeEach } from "bun:test";
-import {
-  address,
-  generateKeyPairSigner,
-  getBase64EncodedWireTransaction,
-  type Address,
-  type KeyPairSigner,
-} from "@solana/kit";
+import { address, type Address } from "@solana/kit";
 
 // --- Module-level upstream stubs ----------------------------------------
 type FakeRole = { id: number };
@@ -20,10 +14,6 @@ let stubSwig: FakeSwig = {
   findRolesByAuthorityAddress: () => [],
   findRoleBySessionKey: () => null,
 };
-let currentSessionSignerAddress: Address = address(
-  "11111111111111111111111111111111",
-);
-let getSignInstructionsArgs: unknown[] = [];
 let getCreateSessionArgs: unknown[] = [];
 
 // NB: mock.module factory is hoisted above the `address` import.
@@ -35,29 +25,6 @@ mock.module("@swig-wallet/kit", () => {
       return address("swigypWHEksbC64pWKwah1WTeh9JXwx8H1rJHLdbQMB");
     },
     fetchSwig: async () => stubSwig,
-    getSignInstructions: async (
-      swig: unknown,
-      roleId: number,
-      innerIxs: unknown[],
-      withSubAccount: boolean,
-      options: unknown,
-    ) => {
-      getSignInstructionsArgs = [swig, roleId, innerIxs, withSubAccount, options];
-      return [
-        {
-          programAddress: address(
-            "swigypWHEksbC64pWKwah1WTeh9JXwx8H1rJHLdbQMB",
-          ),
-          accounts: [
-            {
-              address: currentSessionSignerAddress,
-              role: 3, // ReadonlySigner: isWritable=false, isSigner=true
-            },
-          ],
-          data: new Uint8Array([0xab]),
-        },
-      ];
-    },
     getCreateSessionInstructions: async (
       swig: unknown,
       parentRoleId: number,
@@ -79,11 +46,7 @@ mock.module("@swig-wallet/kit", () => {
   };
 });
 
-import {
-  buildSessionSignedTransaction,
-  createSessionKey,
-} from "../../passkey/session";
-import { SessionExpiredError } from "../../passkey/errors";
+import { createSessionKey } from "../../passkey/session";
 import { testPasskeyKeypair, mockSolanaRpc } from "./helpers";
 import type { SponsorshipRpc } from "../../sponsorship";
 
@@ -121,142 +84,6 @@ function makePasskeySigner(publicKeyBytes: Uint8Array) {
     })),
   };
 }
-
-async function makeSession(opts: { expiresAtSlot: bigint }): Promise<{
-  signer: KeyPairSigner;
-  expiresAtSlot: bigint;
-}> {
-  const signer = await generateKeyPairSigner();
-  currentSessionSignerAddress = signer.address;
-  return { signer, expiresAtSlot: opts.expiresAtSlot };
-}
-
-// =========================================================================
-
-describe("buildSessionSignedTransaction", () => {
-  beforeEach(() => {
-    getSignInstructionsArgs = [];
-    stubSwig = {
-      findRolesByAuthorityAddress: () => [{ id: 0 }],
-      findRoleBySessionKey: () => ({ id: 0 }),
-    };
-  });
-
-  it("throws SessionExpiredError when currentSlot >= expiresAtSlot", async () => {
-    const session = await makeSession({ expiresAtSlot: 100n });
-
-    const promise =
-      buildSessionSignedTransaction({
-        wallet: WALLET,
-        session,
-        sponsorshipRpc: makeSponsorshipRpc({ feePayer: SPONSOR }),
-        solanaRpc: mockSolanaRpc({ slot: 100n }),
-        innerInstructions: [],
-      });
-
-    await expect(promise).rejects.toBeInstanceOf(SessionExpiredError);
-    await expect(promise).rejects.toMatchObject({
-      currentSlot: 100n,
-      expiresAtSlot: 100n,
-    });
-  });
-
-  it("does not invoke the passkey signer (session path bypasses passkey)", async () => {
-    const session = await makeSession({ expiresAtSlot: 5_000n });
-    const passkeySigner = makePasskeySigner(testPasskeyKeypair().publicKey);
-
-    await buildSessionSignedTransaction({
-      wallet: WALLET,
-      session,
-      sponsorshipRpc: makeSponsorshipRpc({ feePayer: SPONSOR }),
-      solanaRpc: mockSolanaRpc({ slot: 100n }),
-      innerInstructions: [],
-    });
-
-    expect(passkeySigner.sign).not.toHaveBeenCalled();
-  });
-
-  it("calls upstream getSignInstructions without signingFn or currentSlot in options", async () => {
-    const session = await makeSession({ expiresAtSlot: 5_000n });
-    stubSwig = {
-      findRolesByAuthorityAddress: () => [{ id: 7 }],
-      findRoleBySessionKey: () => ({ id: 7 }),
-    };
-
-    await buildSessionSignedTransaction({
-      wallet: WALLET,
-      session,
-      sponsorshipRpc: makeSponsorshipRpc({ feePayer: SPONSOR }),
-      solanaRpc: mockSolanaRpc({ slot: 100n }),
-      innerInstructions: [],
-    });
-
-    const [, roleId, , withSubAccount, options] = getSignInstructionsArgs as [
-      unknown,
-      number,
-      unknown,
-      boolean,
-      Record<string, unknown>,
-    ];
-    expect(roleId).toBe(7);
-    expect(withSubAccount).toBe(false);
-    expect(options.payer).toBe(SPONSOR);
-    expect(options.signingFn).toBeUndefined();
-    expect(options.currentSlot).toBeUndefined();
-  });
-
-  it("finds the role through Swig's session-key lookup", async () => {
-    const session = await makeSession({ expiresAtSlot: 5_000n });
-    stubSwig = {
-      findRolesByAuthorityAddress: () => [],
-      findRoleBySessionKey: (sessionKey) => (
-        sessionKey === session.signer.address ? { id: 9 } : null
-      ),
-    };
-
-    await buildSessionSignedTransaction({
-      wallet: WALLET,
-      session,
-      sponsorshipRpc: makeSponsorshipRpc({ feePayer: SPONSOR }),
-      solanaRpc: mockSolanaRpc({ slot: 100n }),
-      innerInstructions: [],
-    });
-
-    const [, roleId] = getSignInstructionsArgs as [unknown, number];
-    expect(roleId).toBe(9);
-  });
-
-  it("returns a compiled transaction with the session signer's signature filled in", async () => {
-    const session = await makeSession({ expiresAtSlot: 5_000n });
-
-    const transaction = await buildSessionSignedTransaction({
-      wallet: WALLET,
-      session,
-      sponsorshipRpc: makeSponsorshipRpc({ feePayer: SPONSOR }),
-      solanaRpc: mockSolanaRpc({ slot: 100n }),
-      innerInstructions: [],
-    });
-
-    expect(transaction.signatures[session.signer.address]).toBeInstanceOf(
-      Uint8Array,
-    );
-    expect(transaction.signatures[SPONSOR as Address]).toBeNull();
-  });
-
-  it("returns a transaction that survives base64 wire encoding", async () => {
-    const session = await makeSession({ expiresAtSlot: 5_000n });
-
-    const transaction = await buildSessionSignedTransaction({
-      wallet: WALLET,
-      session,
-      sponsorshipRpc: makeSponsorshipRpc({ feePayer: SPONSOR }),
-      solanaRpc: mockSolanaRpc(),
-      innerInstructions: [],
-    });
-
-    expect(typeof getBase64EncodedWireTransaction(transaction)).toBe("string");
-  });
-});
 
 // =========================================================================
 

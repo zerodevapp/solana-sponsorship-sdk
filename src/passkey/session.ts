@@ -1,13 +1,5 @@
-import {
-  createKeyPairSignerFromPrivateKeyBytes,
-  type Transaction,
-} from "@solana/kit";
-import {
-  fetchSwig,
-  getCreateSessionInstructions,
-  getSignInstructions,
-} from "@swig-wallet/kit";
-import type { KitInstruction } from "@swig-wallet/lib";
+import { createKeyPairSignerFromPrivateKeyBytes } from "@solana/kit";
+import { fetchSwig, getCreateSessionInstructions } from "@swig-wallet/kit";
 
 import { sponsorTransaction } from "../sponsorship.js";
 import { compileWithSponsor } from "./compile.js";
@@ -16,11 +8,10 @@ import {
   waitForSignatureConfirmation,
 } from "./confirmation.js";
 import { MAX_SESSION_SLOTS } from "./constants.js";
-import { SessionBootstrapError, SessionExpiredError } from "./errors.js";
+import { SessionBootstrapError } from "./errors.js";
 import { requirePasskeyRoleId } from "./role.js";
 import { passkeySignerToSigningFn } from "./signing-fn.js";
 import type {
-  BuildSessionSignedTransactionParams,
   CreatePasskeyWalletWithSessionParams,
   CreatePasskeyWalletWithSessionResult,
   CreateSessionKeyParams,
@@ -90,45 +81,6 @@ export async function createSessionKey(
     },
     signature,
   };
-}
-
-// =========================================================================
-// buildSessionSignedTransaction
-// =========================================================================
-
-export async function buildSessionSignedTransaction(
-  params: BuildSessionSignedTransactionParams,
-): Promise<Transaction> {
-  const sponsor = await params.sponsorshipRpc.getFeePayer().send();
-  const { value: latest } = await params.solanaRpc.getLatestBlockhash().send();
-  const currentSlot = await params.solanaRpc.getSlot().send();
-
-  if (currentSlot >= params.session.expiresAtSlot) {
-    throw new SessionExpiredError(currentSlot, params.session.expiresAtSlot);
-  }
-
-  const swig = await fetchSwig(params.solanaRpc, params.wallet);
-  const role = swig.findRoleBySessionKey(params.session.signer.address);
-  if (!role) {
-    throw new Error(
-      `no session role found for ${params.session.signer.address} on swig ${params.wallet}`,
-    );
-  }
-
-  const swigIxs = await getSignInstructions(
-    swig,
-    role.id,
-    params.innerInstructions as KitInstruction[],
-    false,
-    { payer: sponsor },
-  );
-
-  return compileWithSponsor({
-    feePayer: sponsor,
-    instructions: swigIxs,
-    latestBlockhash: latest,
-    extraSigner: params.session.signer,
-  });
 }
 
 // =========================================================================

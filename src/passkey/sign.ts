@@ -56,6 +56,6 @@ function assertOnlySponsorSignatureRequired(
   throw new Error(
     `passkey-signed transaction requires unsupported non-sponsor signature(s): ${signerList}. ` +
       "This usually means the swig role resolved to a session-authority signing path; " +
-      "use buildSessionSignedTransaction with a session key or create a direct Secp256r1 authority for passkey signV1.",
+      "use account.send (via attachAccount) with a session key, or create a direct Secp256r1 authority for passkey signV1.",
   );
 }
