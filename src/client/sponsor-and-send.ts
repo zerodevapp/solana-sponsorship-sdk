@@ -77,7 +77,7 @@ export async function sponsorAndSend(
   ]);
 
   const feePayerSigner = createNoopSigner(address(feePayerAddr));
-  const baseMessage = createTransactionMessage({ version: "legacy" });
+  const baseMessage = createTransactionMessage({ version: 0 });
   const withFeePayer = setTransactionMessageFeePayerSigner(
     feePayerSigner,
     baseMessage,

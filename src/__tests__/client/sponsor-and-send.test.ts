@@ -273,9 +273,13 @@ describe("client.sponsorAndSend", () => {
     const wireB64 = sponsorCall.params[0] as string;
     const wireBytes = Uint8Array.from(atob(wireB64), (ch) => ch.charCodeAt(0));
 
-    // First byte = compact-u16 num required signatures (fits in 1 byte for <128).
+    // Wire layout (envelope is version-agnostic):
+    //   byte 0:        compact-u16 num required signatures
+    //   bytes 1..129:  the two 64-byte signatures (sponsor, source)
+    //   byte 129:      v0 message-version prefix (0x80) — only present for v0
     const numSigs = wireBytes[0];
     expect(numSigs).toBe(2); // sponsor (noop) + source
+    expect(wireBytes[1 + 64 * 2]).toBe(0x80); // v0 message-version prefix
 
     // Signature slot 1 belongs to `source`. The sponsor's slot 0 stays all-zero
     // because the fee payer is a noop signer. The source's slot must be filled.
