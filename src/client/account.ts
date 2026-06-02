@@ -12,7 +12,7 @@ import type {
   SignatureConfirmationOptions,
 } from "../passkey/types.js";
 
-import { buildAccountSignInstructions } from "./account-signing.js";
+import { buildAccountSendPayload } from "./account-signing.js";
 import { getSwigTransferSolInstruction } from "./swig-instructions.js";
 import type { SponsorAndSendResult } from "./sponsor-and-send.js";
 // Type-only import — erased at compile time, no runtime cycle.
@@ -82,17 +82,15 @@ export async function attachAccount(
     instructions,
     confirm,
   }: AccountSendParams): Promise<AccountSendResult> => {
-    const [currentSwig, currentSlot, feePayer] = await Promise.all([
+    const [currentSwig, feePayer] = await Promise.all([
       fetchSwig(client.solanaRpc, walletAddress),
-      client.solanaRpc.getSlot().send(),
       client.getFeePayer(),
     ]);
-    const currentSlotBigint = BigInt(currentSlot);
-    const signedInstructions = await buildAccountSignInstructions({
+    const sendPayload = await buildAccountSendPayload({
       signWith,
       instructions,
       currentSwig,
-      currentSlot: currentSlotBigint,
+      getCurrentSlot: async () => BigInt(await client.solanaRpc.getSlot().send()),
       feePayer,
       wallet,
     });
@@ -101,8 +99,8 @@ export async function attachAccount(
     // value and the swig CPI's embedded payer stays in lockstep with the
     // transaction's actual fee payer (the swig program checks this).
     return client.sponsorAndSend({
-      instructions: signedInstructions.instructions,
-      signers: signedInstructions.signers,
+      instructions: sendPayload.instructions,
+      signers: sendPayload.signers,
       feePayer,
       confirm,
     });

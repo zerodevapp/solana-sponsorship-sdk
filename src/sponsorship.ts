@@ -8,10 +8,6 @@ import {
   address,
   getBase64EncodedWireTransaction,
   Transaction,
-  type TransactionMessage,
-  type ITransactionMessageWithFeePayer,
-  createNoopSigner,
-  type ITransactionMessageWithFeePayerSigner,
   Address,
 } from "@solana/kit";
 
@@ -161,44 +157,6 @@ export function createSponsorshipRpc(config: SponsorshipConfig): SponsorshipRpc 
     api: sponsorshipRpcApi,
     transport: createSponsorshipTransport(config.endpoint),
   });
-}
-
-// Set sponsor fee payer function
-export async function setTransactionMessageSponsorFeePayer<
-  TMessage extends TransactionMessage,
->(
-  rpc: SponsorshipRpc,
-  message: TMessage
-): Promise<TMessage & ITransactionMessageWithFeePayer<string>> {
-  // Get the fee payer address from the RPC
-  const feePayer = await rpc.getFeePayer().send();
-
-  // Return the message with the fee payer set
-  return {
-    ...message,
-    feePayer: address(feePayer),
-  } as unknown as TMessage & ITransactionMessageWithFeePayer<string>;
-}
-
-// Set sponsor fee payer function with noop signer
-export async function setTransactionMessageSponsorFeePayerNoopSigner<
-  TMessage extends TransactionMessage,
->(
-  rpc: SponsorshipRpc,
-  message: TMessage
-): Promise<TMessage & ITransactionMessageWithFeePayerSigner<string>> {
-  // Get the fee payer address from the RPC
-  const feePayer = await rpc.getFeePayer().send();
-
-  // Create a noop signer with the fee payer address
-  const feePayerSigner = createNoopSigner(address(feePayer));
-
-  // Return the message with the fee payer signer set
-  return {
-    ...message,
-    feePayer: feePayerSigner.address,
-    feePayerSigner,
-  } as unknown as TMessage & ITransactionMessageWithFeePayerSigner<string>;
 }
 
 // Main sponsorship function

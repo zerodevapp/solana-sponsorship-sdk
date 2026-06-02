@@ -1,5 +1,5 @@
 import { describe, it, expect } from "bun:test";
-import { address } from "@solana/kit";
+import { address, type Address } from "@solana/kit";
 import {
   Actions,
   createSecp256r1AuthorityInfo,
@@ -21,6 +21,7 @@ import {
 } from "./helpers";
 
 const SPONSOR = "FeePayer11111111111111111111111111111111111";
+const ROTATED_SPONSOR = "FeePayer22222222222222222222222222222222222";
 
 describe("buildCreatePasskeyWalletTx", () => {
   it("builds exactly one swig create instruction", async () => {
@@ -91,6 +92,52 @@ describe("buildCreatePasskeyWalletTx", () => {
       Array.from(expectedIx.data as Uint8Array),
     );
     expect(builtIx.accounts!.map((a) => a.address)).toEqual(
+      expectedIx.accounts!.map((a) => a.address),
+    );
+  });
+
+  it("pins one sponsor fee payer for both the create ix and transaction fee payer", async () => {
+    const walletId = new Uint8Array(32).fill(7);
+    const passkeyPub = testPasskeyKeypair().publicKey;
+    const feePayers = [address(SPONSOR), address(ROTATED_SPONSOR)];
+    let feePayerCalls = 0;
+    const expectedIx = await getCreateSwigInstruction({
+      payer: address(SPONSOR),
+      id: walletId,
+      actions: Actions.set().all().get(),
+      authorityInfo: createSecp256r1SessionAuthorityInfo(
+        passkeyPub,
+        MAX_SESSION_SLOTS,
+      ),
+    });
+
+    const result = await buildCreatePasskeyWalletTx({
+      sponsorshipRpc: {
+        getFeePayer: () => ({
+          send: async () => feePayers[feePayerCalls++],
+        }),
+        requestSponsorship: () => ({
+          send: async () => ({
+            signature: "1".repeat(64),
+            feePayer: SPONSOR,
+            fee: 5000,
+            message: "" as never,
+          }),
+        }),
+      },
+      solanaRpc: mockSolanaRpc(),
+      passkeyPublicKeyBytes: passkeyPub,
+      walletId,
+    });
+
+    expect(feePayerCalls).toBe(1);
+    expect(
+      (result.message as { feePayer: { address: Address } }).feePayer.address,
+    ).toBe(address(SPONSOR));
+    expect(Array.from(result.message.instructions[0].data as Uint8Array)).toEqual(
+      Array.from(expectedIx.data as Uint8Array),
+    );
+    expect(result.message.instructions[0].accounts!.map((a) => a.address)).toEqual(
       expectedIx.accounts!.map((a) => a.address),
     );
   });

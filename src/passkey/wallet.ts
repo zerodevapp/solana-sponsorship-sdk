@@ -1,12 +1,6 @@
 import {
-  appendTransactionMessageInstructions,
-  blockhash,
+  type Address,
   compileTransaction,
-  createNoopSigner,
-  createTransactionMessage,
-  pipe,
-  setTransactionMessageFeePayerSigner,
-  setTransactionMessageLifetimeUsingBlockhash,
 } from "@solana/kit";
 import { findSwigPda, getCreateSwigInstruction } from "@swig-wallet/kit";
 import {
@@ -16,8 +10,8 @@ import {
   createSecp256r1SessionAuthorityInfo,
 } from "@swig-wallet/lib";
 
-import type { SponsorshipRpc } from "../sponsorship.js";
 import { sponsorTransaction } from "../sponsorship.js";
+import { buildSponsoredTransactionMessage } from "../transaction-message.js";
 import { MAX_SESSION_SLOTS } from "./constants.js";
 import type {
   BuildCreatePasskeyWalletTxResult,
@@ -50,30 +44,22 @@ export async function buildCreateDirectPasskeyWalletTx(
 export async function createPasskeyWallet(
   params: CreatePasskeyWalletParams,
 ): Promise<{ wallet: PasskeyWallet; signature: string }> {
-  const { message, walletAddress } = await buildCreatePasskeyWalletTx({
-    sponsorshipRpc: params.sponsorshipRpc,
-    solanaRpc: params.solanaRpc,
-    passkeyPublicKeyBytes: params.publicKeyBytes,
-    walletId: params.walletId,
-  });
-
-  const transaction = compileTransaction(message);
-  const { signature } = await sponsorTransaction(params.sponsorshipRpc, transaction);
-
-  return {
-    wallet: {
-      address: walletAddress,
-      credentialId: params.credentialId,
-      publicKeyBytes: params.publicKeyBytes,
-    },
-    signature,
-  };
+  return createPasskeyWalletWithBuilder(params, buildCreatePasskeyWalletTx);
 }
 
 export async function createDirectPasskeyWallet(
   params: CreatePasskeyWalletParams,
 ): Promise<{ wallet: PasskeyWallet; signature: string }> {
-  const { message, walletAddress } = await buildCreateDirectPasskeyWalletTx({
+  return createPasskeyWalletWithBuilder(params, buildCreateDirectPasskeyWalletTx);
+}
+
+async function createPasskeyWalletWithBuilder(
+  params: CreatePasskeyWalletParams,
+  buildTransaction: (
+    params: BuildCreatePasskeyWalletTxParams,
+  ) => Promise<BuildCreatePasskeyWalletTxResult>,
+): Promise<{ wallet: PasskeyWallet; signature: string }> {
+  const { message, walletAddress } = await buildTransaction({
     sponsorshipRpc: params.sponsorshipRpc,
     solanaRpc: params.solanaRpc,
     passkeyPublicKeyBytes: params.publicKeyBytes,
@@ -101,10 +87,10 @@ async function buildCreatePasskeyWalletTxWithAuthority(args: {
     args.params.walletId ?? crypto.getRandomValues(new Uint8Array(32));
   const actions = Actions.set().all().get();
 
-  const sponsor = await args.params.sponsorshipRpc.getFeePayer().send();
-  const { value: latestBlockhash } = await args.params.solanaRpc
-    .getLatestBlockhash()
-    .send();
+  const [sponsor, latestBlockhash] = await Promise.all([
+    args.params.sponsorshipRpc.getFeePayer().send(),
+    args.params.solanaRpc.getLatestBlockhash().send(),
+  ]);
 
   const createIx = await getCreateSwigInstruction({
     payer: sponsor,
@@ -116,33 +102,22 @@ async function buildCreatePasskeyWalletTxWithAuthority(args: {
   const walletAddress = await findSwigPda(walletId);
 
   const message = await composeCreateMessage({
-    sponsorshipRpc: args.params.sponsorshipRpc,
     createIx,
-    latestBlockhash,
+    latestBlockhash: latestBlockhash.value,
+    sponsor,
   });
 
   return { message, walletAddress, walletId };
 }
 
 async function composeCreateMessage(args: {
-  sponsorshipRpc: SponsorshipRpc;
   createIx: Awaited<ReturnType<typeof getCreateSwigInstruction>>;
   latestBlockhash: { blockhash: string; lastValidBlockHeight: bigint };
+  sponsor: Address;
 }) {
-  const sponsorAddress = await args.sponsorshipRpc.getFeePayer().send();
-  const sponsorSigner = createNoopSigner(sponsorAddress);
-
-  return pipe(
-    createTransactionMessage({ version: 0 }),
-    (m) => setTransactionMessageFeePayerSigner(sponsorSigner, m),
-    (m) => appendTransactionMessageInstructions([args.createIx], m),
-    (m) =>
-      setTransactionMessageLifetimeUsingBlockhash(
-        {
-          blockhash: blockhash(args.latestBlockhash.blockhash),
-          lastValidBlockHeight: args.latestBlockhash.lastValidBlockHeight,
-        },
-        m,
-      ),
-  );
+  return buildSponsoredTransactionMessage({
+    feePayer: args.sponsor,
+    instructions: [args.createIx],
+    latestBlockhash: args.latestBlockhash,
+  });
 }

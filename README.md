@@ -11,97 +11,64 @@ bun add @solana/kit @solana-program/system @zerodev/solana-sponsorship-sdk
 ## Quick Start
 
 ```typescript
-import {
-  createTransactionMessage,
-  pipe,
-  setTransactionMessageLifetimeUsingBlockhash,
-  address,
-  blockhash,
-  lamports,
-  createSolanaRpc,
-  devnet,
-  generateKeyPairSigner,
-  partiallySignTransactionMessageWithSigners,
-  appendTransactionMessageInstructions,
-  setTransactionMessageFeePayerSigner,
-  createNoopSigner,
-} from "@solana/kit";
+import { generateKeyPairSigner, lamports } from "@solana/kit";
 import { getTransferSolInstruction } from "@solana-program/system";
-import { sponsorTransaction, createSponsorshipRpc } from "@zerodev/solana-sponsorship-sdk";
+import { createZeroDevSponsorClient } from "@zerodev/solana-sponsorship-sdk";
 
 async function main() {
-  // Create RPC clients
-  const sponsorshipRpc = createSponsorshipRpc({
-    endpoint: `https://rpc.zerodev.app/api/v3/svm/${PROJECT_ID}/chain/9034109931`,
+  const client = createZeroDevSponsorClient({
+    projectId: PROJECT_ID,
+    network: "devnet",
   });
-  const solanaRpc = createSolanaRpc(devnet("https://api.devnet.solana.com"));
 
-  // Get a recent blockhash
-  const { value: { blockhash: recentBlockhash, lastValidBlockHeight } } = 
-    await solanaRpc.getLatestBlockhash({ commitment: "finalized" }).send();
+  const from = await generateKeyPairSigner();
+  const to = await generateKeyPairSigner();
 
-  // Generate test keypairs
-  const fromKeypair = await generateKeyPairSigner();
-  const toKeypair = await generateKeyPairSigner();
-
-  // Create transfer instruction
-  const transferInstruction = getTransferSolInstruction({
-    source: fromKeypair,
-    destination: toKeypair.address,
+  // Standard `@solana-program/system` instruction — anything `IInstruction`
+  // works here. 
+  const transferIx = getTransferSolInstruction({
+    source: from,
+    destination: to.address,
     amount: lamports(0n),
   });
+  const { signature, confirmation } = await client.sponsorAndSend({
+    instructions: [transferIx],
+    signers: [from],
+  });
 
-  // Get fee payer from sponsorship server
-  const feePayer = await sponsorshipRpc.getFeePayer().send();
-
-  // Create and sponsor the transaction
-  const sponsoredMessage = await pipe(
-    createTransactionMessage({ version: "legacy" }),
-    (message) => setTransactionMessageFeePayerSigner(
-      createNoopSigner(address(feePayer)),
-      message
-    ),
-    (message) => appendTransactionMessageInstructions(
-      [transferInstruction],
-      message
-    ),
-    (message) => setTransactionMessageLifetimeUsingBlockhash(
-      {
-        blockhash: blockhash(recentBlockhash),
-        lastValidBlockHeight,
-      },
-      message
-    )
-  );
-
-  // Sign and sponsor the transaction
-  const signedMessage = await partiallySignTransactionMessageWithSigners(sponsoredMessage);
-  const response = await sponsorTransaction(sponsorshipRpc, signedMessage);
   console.log(
-    `Sponsored and broadcast by server: https://explorer.solana.com/tx/${response.signature}?cluster=devnet`
+    `Sponsored & ${confirmation?.kind ?? "broadcast"}: ` +
+      `https://explorer.solana.com/tx/${signature}?cluster=devnet`,
   );
 }
 ```
 
 ## Usage with Privy
 
-With Privy, the wallet is managed for you. Instead of `partiallySignTransactionMessageWithSigners`, compile the transaction to bytes and use Privy's `signTransaction`:
+Privy manages the wallet for you and signs raw wire bytes. Pass an
+`externalSign` hook to `client.sponsorAndSend` — the SDK builds the
+transaction, hands Privy the wire-encoded bytes to sign, and ships the
+result through the sponsor:
 
 ```typescript
-import { compileTransaction, getTransactionEncoder, getTransactionDecoder } from "@solana/kit";
+import { createZeroDevSponsorClient } from "@zerodev/solana-sponsorship-sdk";
 import { useSignTransaction } from "@privy-io/react-auth/solana";
+
+const client = createZeroDevSponsorClient({
+  projectId: PROJECT_ID,
+  network: "devnet",
+});
 
 // Inside your React component:
 const { signTransaction } = useSignTransaction();
 
-// Build the transaction message with pipe() as in Quick Start, then:
-const unsignedTx = compileTransaction(message);
-const encoded = new Uint8Array(getTransactionEncoder().encode(unsignedTx));
-
-// Sign with Privy, then decode and sponsor
-const { signedTransaction } = await signTransaction({ transaction: encoded, wallet });
-const decoded = getTransactionDecoder().decode(signedTransaction);
-const result = await sponsorTransaction(sponsorshipRpc, decoded);
+const { signature, confirmation } = await client.sponsorAndSend({
+  instructions: [transferIx],
+  externalSign: async (transaction) => {
+    const { signedTransaction } = await signTransaction({ transaction, wallet });
+    return new Uint8Array(signedTransaction);
+  },
+});
 ```
 
 See [`examples/sponsorship-with-privy.ts`](./examples/sponsorship-with-privy.ts) for a complete example.
@@ -241,20 +208,27 @@ const { session, signature: sessionSig } = await passkey.createSessionKey({
 The session signer pays no SOL and prompts no WebAuthn UI. The sponsor server still pays fees and broadcasts.
 
 ```typescript
-import { sponsorTransaction, passkey } from "@zerodev/solana-sponsorship-sdk";
+import {
+  attachAccount,
+  createZeroDevSponsorClient,
+} from "@zerodev/solana-sponsorship-sdk";
 
-const tx = await passkey.buildSessionSignedTransaction({
-  wallet: wallet.address,
-  session,                         // from createSessionKey
-  innerInstructions: [transferIx], // your app's instructions
-  sponsorshipRpc,
-  solanaRpc,
+const client = createZeroDevSponsorClient({
+  projectId: PROJECT_ID,
+  network: "devnet",
+  solanaRpcUrl: SOLANA_RPC_URL,
 });
+const account = await attachAccount({ wallet, client });
 
-const { signature } = await sponsorTransaction(sponsorshipRpc, tx);
+const { signature } = await account.send({
+  signWith: session,                // from createSessionKey
+  instructions: [transferIx],       // your app's swig-authorized instructions
+});
 ```
 
-`buildSessionSignedTransaction` throws `SessionExpiredError` if the current slot is past `session.expiresAtSlot` — catch it and prompt the user to re-authorise via `createSessionKey`.
+`account.send` throws `SessionExpiredError` if the current slot is past `session.expiresAtSlot` — catch it and prompt the user to re-authorise via `createSessionKey`.
+
+`account.send` wraps instructions that are authorized by the swig role plus the sponsor fee payer. It does not accept arbitrary additional non-swig transaction signers yet; use `client.sponsorAndSend` directly for transactions that need extra signer composition.
 
 ### Direct passkey signing (no session)
 
@@ -268,15 +242,13 @@ const { wallet: directWallet } = await passkey.createDirectPasskeyWallet({
   publicKeyBytes: credential.publicKeyBytes,
 });
 
-const tx = await passkey.buildPasskeySignedTransaction({
-  wallet: directWallet.address,
-  signer,                          // PasskeySigner — triggers a WebAuthn prompt
-  innerInstructions: [transferIx],
-  sponsorshipRpc,
-  solanaRpc,
-});
+const directAccount = await attachAccount({ wallet: directWallet, client });
 
-const { signature } = await sponsorTransaction(sponsorshipRpc, tx);
+const { signature } = await directAccount.send({
+  // `kind: 'passkey'` triggers a WebAuthn prompt and signs via swig's signV1 path.
+  signWith: { kind: "passkey", signer },
+  instructions: [transferIx],
+});
 ```
 
 ### One passkey, two wallets
@@ -299,8 +271,8 @@ import { createSoftwarePasskeySigner } from "@zerodev/solana-sponsorship-sdk/tes
 
 const signer = await createSoftwarePasskeySigner({ rpId: "localhost" });
 
-// `signer` is a `PasskeySigner` — drop into createPasskeyWallet, createSessionKey,
-// buildPasskeySignedTransaction, buildSessionSignedTransaction unchanged.
+// `signer` is a `PasskeySigner` — drop into createPasskeyWallet,
+// createSessionKey, and account.send unchanged.
 ```
 
 ### Errors
@@ -309,7 +281,7 @@ const signer = await createSoftwarePasskeySigner({ rpId: "localhost" });
 | --- | --- |
 | `SessionExpiredError` | `currentSlot >= session.expiresAtSlot` at build time. Re-create the session. |
 | `SessionBootstrapError` | Returned by `createPasskeyWalletWithSession` when the wallet was created but session creation failed or timed out. `result.wallet` is still valid; retry `createSessionKey`. |
-| `passkey-signed transaction requires unsupported non-sponsor signature(s)` | You called `buildPasskeySignedTransaction` against a session-backed wallet. Either use `buildSessionSignedTransaction` with a session key, or mint a direct wallet with `createDirectPasskeyWallet`. |
+| `passkey-signed transaction requires unsupported non-sponsor signature(s)` | You called `account.send` with `signWith: { kind: 'passkey', signer }` against a session-backed wallet, or supplied instructions that require an extra non-sponsor transaction signature. Either pass `signWith: session` (session-key path), mint a direct wallet with `createDirectPasskeyWallet`, or compose the transaction manually with `client.sponsorAndSend`. |
 
 ### End-to-end reference
 
@@ -344,11 +316,9 @@ All re-exported under both `import { passkey } from "..."` and as named top-leve
 | --- | --- |
 | `createBrowserPasskeySigner({ credentialId, publicKeyBytes, rpId })` | Build a `PasskeySigner` from a registered credential. |
 | `createPasskeyWallet(params)` | Mint a session-backed swig wallet (use with `createSessionKey`). |
-| `createDirectPasskeyWallet(params)` | Mint a direct-Secp256r1 swig wallet (use with `buildPasskeySignedTransaction`). |
+| `createDirectPasskeyWallet(params)` | Mint a direct-Secp256r1 swig wallet (use with `account.send({ signWith: { kind: 'passkey', signer } })`). |
 | `createPasskeyWalletWithSession(params)` | Convenience: create the session-backed wallet **and** its first session key in one call. |
 | `createSessionKey(params)` | Delegate a fresh `KeyPairSigner` as a time-bound authority on an existing wallet. |
-| `buildSessionSignedTransaction(params)` | Compile a sponsor-payable tx signed by a session key. |
-| `buildPasskeySignedTransaction(params)` | Compile a sponsor-payable tx signed via WebAuthn (direct wallets only). |
 | `buildCreatePasskeyWalletTx(params)` / `buildCreateDirectPasskeyWalletTx(params)` | Lower-level: return the unsigned `TransactionMessage` instead of sponsoring + broadcasting. |
 | `computePasskeyChallenge(message)` | SHA-256 of the wire-message preimage used as the WebAuthn challenge. |
 | `passkeySignerToSigningFn(signer)` | Adapter from `PasskeySigner` to `@swig-wallet/lib`'s `UpstreamSigningFn`. |
@@ -356,6 +326,13 @@ All re-exported under both `import { passkey } from "..."` and as named top-leve
 | `coseToCompressedP256(cose)` / `spkiToCompressedP256(spki)` | Lower-level conversions for COSE and SPKI inputs. |
 | `MAX_SESSION_SLOTS` | `216_000n` — swig's hard cap on session duration. |
 | `SessionExpiredError`, `SessionBootstrapError` | Typed errors — see [Errors](#errors). |
+
+### Account API
+
+| Symbol | Purpose |
+| --- | --- |
+| `createZeroDevSponsorClient(params)` | High-level sponsor client with cached fee-payer lookup and `sponsorAndSend`. |
+| `attachAccount({ wallet, client })` | Attach a `PasskeyWallet` and send swig-authorized instructions via `account.send` or `account.transferSol`. |
 
 ### Testing helpers (`@zerodev/solana-sponsorship-sdk/testing`)
 

@@ -33,36 +33,41 @@ type AccountSigningContext = {
   signWith: SignWith;
   instructions: IInstruction[];
   currentSwig: Swig;
-  currentSlot: bigint;
+  getCurrentSlot: () => Promise<bigint>;
   feePayer: Address;
   wallet: PasskeyWallet;
 };
 
-type AccountSigningPlan = {
+type AccountSendPayload = {
   instructions: IInstruction[];
   signers: KeyPairSigner[];
 };
 
-export async function buildAccountSignInstructions(
+export async function buildAccountSendPayload(
   context: AccountSigningContext,
-): Promise<AccountSigningPlan> {
+): Promise<AccountSendPayload> {
   const { signWith } = context;
 
   if (isPasskeySignWith(signWith)) {
-    return resolvePasskeySigningPlan(context, signWith);
+    return resolvePasskeySigningPlan(
+      context,
+      signWith,
+      context.getCurrentSlot(),
+    );
   }
 
   if (isEd25519SignWith(signWith)) {
     return resolveEd25519SigningPlan(context, signWith);
   }
 
-  return resolveSessionSigningPlan(context, signWith);
+  return resolveSessionSigningPlan(context, signWith, context.getCurrentSlot());
 }
 
 async function resolvePasskeySigningPlan(
   context: AccountSigningContext,
   signWith: PasskeySignWith,
-): Promise<AccountSigningPlan> {
+  currentSlot: Promise<bigint>,
+): Promise<AccountSendPayload> {
   assertPasskeySignerMatchesWallet(signWith.signer, context.wallet);
 
   const roleId = requireDirectPasskeyRoleId(
@@ -71,7 +76,7 @@ async function resolvePasskeySigningPlan(
     context.wallet.address,
   );
   const instructions = await getAccountSignInstructions(context, roleId, {
-    currentSlot: context.currentSlot,
+    currentSlot: await currentSlot,
     payer: context.feePayer,
     signingFn: passkeySignerToSigningFn(signWith.signer),
   });
@@ -91,7 +96,7 @@ async function resolvePasskeySigningPlan(
 async function resolveEd25519SigningPlan(
   context: AccountSigningContext,
   signWith: Ed25519SignWith,
-): Promise<AccountSigningPlan> {
+): Promise<AccountSendPayload> {
   const role = selectSingleNonSessionRole(
     context.currentSwig.findRolesByEd25519SignerPk(signWith.signer.address),
     `normal Ed25519 role for ${signWith.signer.address} on swig ${context.wallet.address}`,
@@ -109,9 +114,11 @@ async function resolveEd25519SigningPlan(
 async function resolveSessionSigningPlan(
   context: AccountSigningContext,
   session: SessionKey,
-): Promise<AccountSigningPlan> {
-  if (context.currentSlot >= session.expiresAtSlot) {
-    throw new SessionExpiredError(context.currentSlot, session.expiresAtSlot);
+  currentSlotPromise: Promise<bigint>,
+): Promise<AccountSendPayload> {
+  const currentSlot = await currentSlotPromise;
+  if (currentSlot >= session.expiresAtSlot) {
+    throw new SessionExpiredError(currentSlot, session.expiresAtSlot);
   }
 
   const role = context.currentSwig.findRoleBySessionKey(session.signer.address);

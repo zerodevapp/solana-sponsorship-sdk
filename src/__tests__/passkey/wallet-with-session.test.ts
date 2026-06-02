@@ -8,12 +8,15 @@ import {
 
 // --- Upstream stubs (factory hoisted; call address() lazily) ----------
 type FakeSwig = {
-  findRolesByAuthorityAddress: (pubkey: Uint8Array) => { id: number }[];
+  findRolesByAuthorityAddress: (pubkey: Uint8Array) => {
+    id: number;
+    isSessionBased: () => boolean;
+  }[];
   findRoleBySessionKey: (sessionKey: Address) => { id: number } | null;
 };
 
 let stubSwig: FakeSwig = {
-  findRolesByAuthorityAddress: () => [{ id: 0 }],
+  findRolesByAuthorityAddress: () => [{ id: 0, isSessionBased: () => true }],
   findRoleBySessionKey: () => null,
 };
 let sessionCreationShouldFail = false;
@@ -160,7 +163,9 @@ describe("createPasskeyWalletWithSession", () => {
     sessionCreationRequiresConfirmedWallet = false;
     walletConfirmed = true;
     stubSwig = {
-      findRolesByAuthorityAddress: () => [{ id: 0 }],
+      findRolesByAuthorityAddress: () => [
+        { id: 0, isSessionBased: () => true },
+      ],
       findRoleBySessionKey: () => null,
     };
   });

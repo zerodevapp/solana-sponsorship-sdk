@@ -9,7 +9,7 @@ import {
 } from "./confirmation.js";
 import { MAX_SESSION_SLOTS } from "./constants.js";
 import { SessionBootstrapError } from "./errors.js";
-import { requirePasskeyRoleId } from "./role.js";
+import { requireSessionPasskeyRoleId } from "./role.js";
 import { passkeySignerToSigningFn } from "./signing-fn.js";
 import type {
   CreatePasskeyWalletWithSessionParams,
@@ -39,12 +39,13 @@ export async function createSessionKey(
     true,
   );
 
-  const sponsor = await params.sponsorshipRpc.getFeePayer().send();
-  const { value: latest } = await params.solanaRpc.getLatestBlockhash().send();
-  const currentSlot = await params.solanaRpc.getSlot().send();
-
-  const swig = await fetchSwig(params.solanaRpc, params.wallet);
-  const parentRoleId = requirePasskeyRoleId(
+  const [sponsor, latestBlockhash, currentSlot, swig] = await Promise.all([
+    params.sponsorshipRpc.getFeePayer().send(),
+    params.solanaRpc.getLatestBlockhash().send(),
+    params.solanaRpc.getSlot().send(),
+    fetchSwig(params.solanaRpc, params.wallet),
+  ]);
+  const parentRoleId = requireSessionPasskeyRoleId(
     swig,
     params.passkeySigner,
     params.wallet,
@@ -65,7 +66,7 @@ export async function createSessionKey(
   const transaction = await compileWithSponsor({
     feePayer: sponsor,
     instructions: sessionIxs,
-    latestBlockhash: latest,
+    latestBlockhash: latestBlockhash.value,
     extraSigner: null,
   });
 

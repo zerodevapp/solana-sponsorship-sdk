@@ -2,7 +2,6 @@ import type {
   Address,
   Commitment,
   compileTransaction,
-  IInstruction,
   KeyPairSigner,
   Rpc,
   SolanaRpcApi,
@@ -55,14 +54,6 @@ export type CreatePasskeyWalletParams = {
   credentialId: Uint8Array;
   publicKeyBytes: Uint8Array;
   walletId?: Uint8Array;
-};
-
-export type BuildPasskeySignedTransactionParams = {
-  wallet: Address;
-  signer: PasskeySigner;
-  sponsorshipRpc: SponsorshipRpc;
-  solanaRpc: Rpc<SolanaRpcApi>;
-  innerInstructions: IInstruction[];
 };
 
 export type CreateSessionKeyParams = {
