@@ -1,0 +1,68 @@
+import { type Address } from "@solana/kit";
+import {
+  AddMultipleAuthoritiesInstructionBuilder,
+  findSwigPda,
+} from "@swig-wallet/kit";
+import {
+  Actions,
+  createSecp256r1AuthorityInfo,
+  createSecp256r1SessionAuthorityInfo,
+} from "@swig-wallet/lib";
+
+import { buildSponsoredTransactionMessage } from "../transaction-message.js";
+import { MAX_SESSION_SLOTS } from "./constants.js";
+import type { BuildCreatePasskeyWalletTxResult } from "./types.js";
+
+export type AuthorityKind = "session" | "direct";
+
+export type BuildCreateMultiAuthoritySwigTxParams = {
+  sponsor: Address;
+  latestBlockhash: { blockhash: string; lastValidBlockHeight: bigint };
+  passkeyPublicKeyBytes: Uint8Array;
+  authorities: AuthorityKind[];
+  walletId: Uint8Array;
+};
+
+function authorityInfoFor(kind: AuthorityKind, pubkey: Uint8Array) {
+  return kind === "session"
+    ? createSecp256r1SessionAuthorityInfo(pubkey, MAX_SESSION_SLOTS)
+    : createSecp256r1AuthorityInfo(pubkey);
+}
+
+export async function buildCreateMultiAuthoritySwigTx(
+  params: BuildCreateMultiAuthoritySwigTxParams,
+): Promise<BuildCreatePasskeyWalletTxResult> {
+  if (params.authorities.length === 0) {
+    throw new Error(
+      "buildCreateMultiAuthoritySwigTx: at least one authority required",
+    );
+  }
+
+  const walletAddress = await findSwigPda(params.walletId);
+  const actions = Actions.set().all().get();
+  const [first, ...rest] = params.authorities;
+
+  const builder = AddMultipleAuthoritiesInstructionBuilder.withCreateSwigInstruction({
+    payer: params.sponsor,
+    swigAddress: walletAddress,
+    id: params.walletId,
+    actions,
+    authorityInfo: authorityInfoFor(first, params.passkeyPublicKeyBytes),
+    options: {},
+  });
+  for (const kind of rest) {
+    builder.addAuthority(
+      authorityInfoFor(kind, params.passkeyPublicKeyBytes),
+      Actions.set().all().get(),
+    );
+  }
+  const instructions = await builder.getInstructions();
+
+  const message = buildSponsoredTransactionMessage({
+    feePayer: params.sponsor,
+    instructions,
+    latestBlockhash: params.latestBlockhash,
+  });
+
+  return { message, walletAddress, walletId: params.walletId };
+}

@@ -65,6 +65,17 @@ mock.module("@swig-wallet/kit", () => ({
       data: new Uint8Array([0xcd]),
     },
   ],
+  // Inert stub added so this mock (which bun installs process-globally)
+  // doesn't break sibling tests that destructure
+  // `AddMultipleAuthoritiesInstructionBuilder` at module load time.
+  AddMultipleAuthoritiesInstructionBuilder: {
+    withCreateSwigInstruction: () => ({
+      addAuthority() {
+        return this;
+      },
+      getInstructions: async () => [],
+    }),
+  },
 }));
 
 import { MAX_SESSION_SLOTS } from "../passkey/constants.js";
