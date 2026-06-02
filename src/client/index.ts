@@ -171,17 +171,13 @@ export {
   getSwigTransferSolInstruction,
   type SwigTransferSolParams,
 } from "./swig-instructions.js";
-export {
-  exportSession,
-  importSession,
-  type ExportedSession,
-  type ImportSessionOptions,
+export type {
+  ExportedSession,
+  ImportSessionOptions,
 } from "./session-persist.js";
-export {
-  attachAccount,
-  type PasskeyAccount,
-  type AttachAccountParams,
-  type AccountSendParams,
-  type AccountSendResult,
-  type SignWith,
+export type {
+  PasskeyAccount,
+  AccountSendParams,
+  AccountSendResult,
+  SignWith,
 } from "./account.js";
