@@ -11,6 +11,7 @@ import {
   waitForSignatureConfirmation,
 } from "../passkey/confirmation.js";
 import type {
+  PasskeySigner,
   SignatureConfirmationOptions,
   SignatureConfirmationResult,
 } from "../passkey/types.js";
@@ -23,6 +24,10 @@ import {
   networkForChainId,
   sponsorshipEndpointFor,
 } from "./chain.js";
+import {
+  createPasskeyNamespace,
+  type PasskeyNamespace,
+} from "./passkey-namespace.js";
 import {
   sponsorAndSend as sponsorAndSendImpl,
   type SponsorAndSendParams,
@@ -65,6 +70,14 @@ export interface ZeroDevSponsorClient {
    * Clears the cached fee payer so the next call refetches from the sponsor.
    */
   invalidateFeePayer(): void;
+  /**
+   * Passkey account namespace — create/attach accounts and bootstrap
+   * sessions for WebAuthn-backed swig wallets. Owns a per-client
+   * `PasskeySigner` cache keyed by `credentialId` so
+   * `account.createSession({durationSlots})` resolves the signer
+   * without the caller threading it through.
+   */
+  readonly passkey: PasskeyNamespace;
 }
 
 export function createZeroDevSponsorClient(
@@ -112,7 +125,7 @@ export function createZeroDevSponsorClient(
     feePayerCache = null;
   };
 
-  return {
+  const baseClient: Omit<ZeroDevSponsorClient, "passkey"> = {
     projectId: config.projectId,
     chainId,
     sponsorshipRpc,
@@ -133,6 +146,19 @@ export function createZeroDevSponsorClient(
     getFeePayer,
     invalidateFeePayer,
   };
+
+  // The namespace closes over the client so its methods can call
+  // `client.confirm`, `client.getFeePayer`, etc. Build the full client
+  // by mutation here — the type system sees `passkey` as required, but
+  // construction happens in two steps because the namespace needs the
+  // client reference at build time.
+  const client = baseClient as ZeroDevSponsorClient;
+  const signerCache = new Map<string, PasskeySigner>();
+  (client as { passkey: PasskeyNamespace }).passkey = createPasskeyNamespace(
+    client,
+    signerCache,
+  );
+  return client;
 }
 
 export { ChainId, sponsorshipEndpointFor } from "./chain.js";

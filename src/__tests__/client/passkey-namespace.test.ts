@@ -1,0 +1,509 @@
+import { describe, it, expect, beforeEach, afterEach, mock } from "bun:test";
+import {
+  address,
+  getAddressDecoder,
+  type Address,
+  generateKeyPairSigner,
+} from "@solana/kit";
+
+import { testPasskeyKeypair } from "../passkey/helpers";
+
+// =========================================================================
+// Module-level stubs for @swig-wallet/kit. Mocks BOTH the multi-authority
+// builder (used by createAccount) AND fetchSwig/getCreateSessionInstructions
+// (used by attachAccount / account.createSession). Self-sufficient so it
+// doesn't break sibling test files when the bun module-mock global runs.
+// =========================================================================
+const DEPOSIT_ADDR = address("SysvarRent111111111111111111111111111111111");
+const SWIG_PROGRAM = address("swigypWHEksbC64pWKwah1WTeh9JXwx8H1rJHLdbQMB");
+
+let builderCalls = 0;
+let addAuthorityCalls = 0;
+let getInstructionsCalls = 0;
+let lastWithCreateArgs: any = null;
+let stubRolesForAttach: Array<{ id: number; isSessionBased: () => boolean }> = [
+  { id: 0, isSessionBased: () => true },
+  { id: 1, isSessionBased: () => false },
+];
+let sessionShouldFail = false;
+let sessionInstructionCalls = 0;
+
+mock.module("@swig-wallet/kit", () => {
+  const stubBuilder = {
+    addAuthority(_authorityInfo: any, _actions: any) {
+      addAuthorityCalls++;
+      return stubBuilder;
+    },
+    getInstructions: async () => {
+      getInstructionsCalls++;
+      return [
+        {
+          programAddress: SWIG_PROGRAM,
+          accounts: [],
+          data: new Uint8Array([0x42, addAuthorityCalls + 1]),
+        },
+      ];
+    },
+  };
+
+  return {
+    get SWIG_PROGRAM_ADDRESS() {
+      return SWIG_PROGRAM;
+    },
+    AddMultipleAuthoritiesInstructionBuilder: {
+      withCreateSwigInstruction(args: any) {
+        builderCalls++;
+        lastWithCreateArgs = args;
+        return stubBuilder;
+      },
+    },
+    findSwigPda: async (id: Uint8Array) => {
+      const bytes = new Uint8Array(32);
+      bytes.set(id.subarray(0, 32));
+      return getAddressDecoder().decode(bytes);
+    },
+    fetchSwig: async () => ({
+      findRolesByAuthorityAddress: () => stubRolesForAttach,
+      findRoleBySessionKey: () => null,
+      findRolesByEd25519SignerPk: () => [],
+    }),
+    getSwigWalletAddress: async () => DEPOSIT_ADDR,
+    getCreateSessionInstructions: async () => {
+      sessionInstructionCalls++;
+      if (sessionShouldFail) {
+        throw new Error("upstream simulated session failure");
+      }
+      return [
+        {
+          programAddress: SWIG_PROGRAM,
+          accounts: [],
+          data: new Uint8Array([0xcd]),
+        },
+      ];
+    },
+    getSignInstructions: async () => [],
+  };
+});
+
+import { createZeroDevSponsorClient } from "../../client";
+import { hexCredentialId } from "../../passkey/extract";
+import {
+  AttachAccountMismatchError,
+  SessionBootstrapError,
+} from "../../passkey/errors";
+
+const TEST_BLOCKHASH = "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi";
+const TEST_SIGNATURE = "1".repeat(64);
+let TEST_FEE_PAYER: Address;
+
+type SponsoredCall = { method: string; params: unknown[] };
+
+function setupHappyPath(opts: {
+  currentSlot?: number;
+  signatureStatusErr?: unknown;
+  signatureStatusKind?: "confirmed" | "pending";
+  signatureStatusError?: Error;
+  signatureStatusesQueue?: Array<null | {
+    confirmationStatus: "confirmed" | "finalized";
+    err: unknown;
+  }>;
+  sponsorshipShouldFail?: boolean;
+} = {}) {
+  const calls: SponsoredCall[] = [];
+  const currentSlot = opts.currentSlot ?? 100;
+  let statusIndex = 0;
+
+  const fetchMock = mock(
+    async (_url: RequestInfo | URL, init?: RequestInit) => {
+      const body = JSON.parse((init?.body as string) || "{}");
+      calls.push({ method: body.method, params: body.params });
+
+      if (body.method === "zd_getFeePayer") {
+        return new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: { feePayer: TEST_FEE_PAYER },
+          }),
+        );
+      }
+      if (body.method === "zd_sponsorSolanaTransaction") {
+        if (opts.sponsorshipShouldFail) {
+          return new Response(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: body.id,
+              error: { code: -1, message: "simulated sponsorship failure" },
+            }),
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: {
+              signature: TEST_SIGNATURE,
+              feePayer: TEST_FEE_PAYER,
+              fee: 5000,
+              message: "encodedWireTx",
+            },
+          }),
+        );
+      }
+      if (body.method === "getLatestBlockhash") {
+        return new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: {
+              context: { slot: currentSlot },
+              value: {
+                blockhash: TEST_BLOCKHASH,
+                lastValidBlockHeight: 100,
+              },
+            },
+          }),
+        );
+      }
+      if (body.method === "getSlot") {
+        return new Response(
+          JSON.stringify({ jsonrpc: "2.0", id: body.id, result: currentSlot }),
+        );
+      }
+      if (body.method === "getSignatureStatuses") {
+        if (opts.signatureStatusError) {
+          throw opts.signatureStatusError;
+        }
+        const queued = opts.signatureStatusesQueue?.[
+          Math.min(
+            statusIndex,
+            (opts.signatureStatusesQueue.length ?? 1) - 1,
+          )
+        ];
+        statusIndex++;
+        const value =
+          queued === null
+            ? [null]
+            : queued
+              ? [
+                  {
+                    confirmations: 1,
+                    slot: currentSlot,
+                    status: { Ok: null },
+                    ...queued,
+                  },
+                ]
+              : [{ confirmationStatus: "confirmed", err: null }];
+        return new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: { context: { slot: currentSlot }, value },
+          }),
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: body.id,
+          error: { code: -32601, message: `Method not found: ${body.method}` },
+        }),
+      );
+    },
+  );
+  globalThis.fetch = fetchMock as typeof fetch;
+  return { calls };
+}
+
+function makeClient() {
+  return createZeroDevSponsorClient({
+    projectId: "abc",
+    network: "devnet",
+  });
+}
+
+function resetCounters() {
+  builderCalls = 0;
+  addAuthorityCalls = 0;
+  getInstructionsCalls = 0;
+  lastWithCreateArgs = null;
+  sessionShouldFail = false;
+  sessionInstructionCalls = 0;
+  stubRolesForAttach = [
+    { id: 0, isSessionBased: () => true },
+    { id: 1, isSessionBased: () => false },
+  ];
+}
+
+let originalFetch: typeof globalThis.fetch;
+beforeEach(async () => {
+  originalFetch = globalThis.fetch;
+  resetCounters();
+  const sponsorKp = await generateKeyPairSigner();
+  TEST_FEE_PAYER = sponsorKp.address;
+});
+afterEach(() => {
+  globalThis.fetch = originalFetch;
+});
+
+describe("client.passkey.createAccount", () => {
+  it("creates one account with both authorities (session + direct) by default", async () => {
+    setupHappyPath();
+    const client = makeClient();
+    const pub = testPasskeyKeypair().publicKey;
+
+    const { account, signature } = await client.passkey.createAccount({
+      credential: {
+        credentialId: new Uint8Array([1, 2, 3]),
+        publicKeyBytes: pub,
+        rpId: "test.app",
+      },
+    });
+
+    expect(builderCalls).toBe(1);
+    // First authority via withCreateSwigInstruction constructor;
+    // second via .addAuthority(). So one addAuthority call for the default 2.
+    expect(addAuthorityCalls).toBe(1);
+    expect(account.address).toBeDefined();
+    expect(account.depositAddress).toBeDefined();
+    expect(signature).toBe(TEST_SIGNATURE);
+  });
+
+  it("supports authorities: ['session']", async () => {
+    setupHappyPath();
+    const client = makeClient();
+    const pub = testPasskeyKeypair().publicKey;
+    const { account } = await client.passkey.createAccount({
+      credential: {
+        credentialId: new Uint8Array([9]),
+        publicKeyBytes: pub,
+        rpId: "t",
+      },
+      authorities: ["session"],
+    });
+
+    expect(builderCalls).toBe(1);
+    expect(addAuthorityCalls).toBe(0);
+    expect(account.address).toBeDefined();
+  });
+
+  it("supports authorities: ['direct']", async () => {
+    setupHappyPath();
+    const client = makeClient();
+    const pub = testPasskeyKeypair().publicKey;
+    const { account } = await client.passkey.createAccount({
+      credential: {
+        credentialId: new Uint8Array([9]),
+        publicKeyBytes: pub,
+        rpId: "t",
+      },
+      authorities: ["direct"],
+    });
+
+    expect(builderCalls).toBe(1);
+    expect(addAuthorityCalls).toBe(0);
+    expect(account.address).toBeDefined();
+  });
+
+  it("rejects empty authorities array", async () => {
+    setupHappyPath();
+    const client = makeClient();
+    const pub = testPasskeyKeypair().publicKey;
+    await expect(
+      client.passkey.createAccount({
+        credential: {
+          credentialId: new Uint8Array([1]),
+          publicKeyBytes: pub,
+          rpId: "t",
+        },
+        authorities: [],
+      }),
+    ).rejects.toThrow(/at least one authority/);
+  });
+
+  it("caches PasskeySigner across two createAccount calls with same credentialId", async () => {
+    setupHappyPath();
+    const client = makeClient();
+    const pub = testPasskeyKeypair().publicKey;
+    const credentialId = new Uint8Array([7, 7, 7]);
+    const credential = {
+      credentialId,
+      publicKeyBytes: pub,
+      rpId: "t",
+    };
+
+    const { account: a1 } = await client.passkey.createAccount({ credential });
+    const { account: a2 } = await client.passkey.createAccount({ credential });
+
+    // Both calls succeed; the cache is exposed via the test hook so we can
+    // verify the same signer reference is reused (single PasskeySigner per
+    // credentialId).
+    expect(a1.credentialId).toBe(credentialId);
+    expect(a2.credentialId).toBe(credentialId);
+    const cache = (client.passkey as any)._signerCache as Map<string, unknown>;
+    expect(cache.has(hexCredentialId(credentialId))).toBe(true);
+    expect(cache.size).toBe(1);
+  });
+});
+
+describe("client.passkey.attachAccount", () => {
+  it("succeeds when on-chain swig has a role matching the credential pubkey", async () => {
+    setupHappyPath();
+    const client = makeClient();
+    const pub = testPasskeyKeypair().publicKey;
+    const account = await client.passkey.attachAccount({
+      walletAddress: address("So11111111111111111111111111111111111111112"),
+      credential: {
+        credentialId: new Uint8Array([1]),
+        publicKeyBytes: pub,
+        rpId: "t",
+      },
+    });
+    expect(account.address).toBeDefined();
+    expect(account.depositAddress).toBeDefined();
+  });
+
+  it("throws AttachAccountMismatchError when on-chain swig has no role for credential", async () => {
+    setupHappyPath();
+    stubRolesForAttach = [];
+    const client = makeClient();
+    const pub = testPasskeyKeypair().publicKey;
+    await expect(
+      client.passkey.attachAccount({
+        walletAddress: address("So11111111111111111111111111111111111111112"),
+        credential: {
+          credentialId: new Uint8Array([1]),
+          publicKeyBytes: pub,
+          rpId: "t",
+        },
+      }),
+    ).rejects.toBeInstanceOf(AttachAccountMismatchError);
+  });
+
+  it("primes the signer cache so account.createSession resolves without explicit passkeySigner", async () => {
+    setupHappyPath();
+    const client = makeClient();
+    const pub = testPasskeyKeypair().publicKey;
+    const credentialId = new Uint8Array([5]);
+    const account = await client.passkey.attachAccount({
+      walletAddress: address("So11111111111111111111111111111111111111112"),
+      credential: { credentialId, publicKeyBytes: pub, rpId: "t" },
+    });
+
+    // No explicit passkeySigner — falls back to namespace cache.
+    const result = await account.createSession({ durationSlots: 1_000n });
+    expect(typeof result.signature).toBe("string");
+    expect(sessionInstructionCalls).toBe(1);
+  });
+});
+
+describe("client.passkey.createAccountWithSession", () => {
+  it("returns kind: 'ok' on happy path", async () => {
+    setupHappyPath();
+    const client = makeClient();
+    const pub = testPasskeyKeypair().publicKey;
+    const result = await client.passkey.createAccountWithSession({
+      credential: {
+        credentialId: new Uint8Array([1, 2, 3]),
+        publicKeyBytes: pub,
+        rpId: "t",
+      },
+      sessionDurationSlots: 1_000n,
+    });
+
+    expect(result.kind).toBe("ok");
+    if (result.kind !== "ok") throw new Error("type narrowing");
+    expect(result.account.address).toBeDefined();
+    expect(result.session.expiresAtSlot).toBe(1_100n);
+    expect(typeof result.walletSignature).toBe("string");
+    expect(typeof result.sessionSignature).toBe("string");
+  });
+
+  it("returns kind: 'session_failed' when session creation throws", async () => {
+    setupHappyPath();
+    sessionShouldFail = true;
+    const client = makeClient();
+    const pub = testPasskeyKeypair().publicKey;
+    const result = await client.passkey.createAccountWithSession({
+      credential: {
+        credentialId: new Uint8Array([1, 2, 3]),
+        publicKeyBytes: pub,
+        rpId: "t",
+      },
+      sessionDurationSlots: 1_000n,
+    });
+
+    expect(result.kind).toBe("session_failed");
+    if (result.kind !== "session_failed") throw new Error("type narrowing");
+    expect(result.account.address).toBeDefined();
+    expect(result.walletSignature).toBe(TEST_SIGNATURE);
+    expect(result.sessionError).toBeInstanceOf(SessionBootstrapError);
+  });
+
+  it("returns kind: 'session_failed' when wallet confirmation times out", async () => {
+    setupHappyPath({
+      signatureStatusesQueue: [null],
+    });
+    const client = makeClient();
+    const pub = testPasskeyKeypair().publicKey;
+    const result = await client.passkey.createAccountWithSession({
+      credential: {
+        credentialId: new Uint8Array([1, 2, 3]),
+        publicKeyBytes: pub,
+        rpId: "t",
+      },
+      sessionDurationSlots: 1_000n,
+      walletConfirmation: { intervalMs: 0, maxAttempts: 1 },
+    });
+
+    expect(result.kind).toBe("session_failed");
+    if (result.kind !== "session_failed") throw new Error("type narrowing");
+    expect(result.account.address).toBeDefined();
+    expect(result.walletSignature).toBe(TEST_SIGNATURE);
+    expect(result.sessionError).toBeInstanceOf(SessionBootstrapError);
+    expect(result.sessionError.message).toMatch(/confirmation/i);
+    expect(sessionInstructionCalls).toBe(0);
+  });
+
+  it("throws on wallet confirmation failure (no partial result)", async () => {
+    setupHappyPath({
+      signatureStatusesQueue: [
+        {
+          confirmationStatus: "confirmed",
+          err: { InstructionError: [0, "Custom"] },
+        },
+      ],
+    });
+    const client = makeClient();
+    const pub = testPasskeyKeypair().publicKey;
+    await expect(
+      client.passkey.createAccountWithSession({
+        credential: {
+          credentialId: new Uint8Array([1, 2, 3]),
+          publicKeyBytes: pub,
+          rpId: "t",
+        },
+        sessionDurationSlots: 1_000n,
+        walletConfirmation: { intervalMs: 0, maxAttempts: 1 },
+      }),
+    ).rejects.toThrow(/wallet creation transaction failed/i);
+    expect(sessionInstructionCalls).toBe(0);
+  });
+
+  it("throws on wallet creation failure (no partial result, no session attempted)", async () => {
+    setupHappyPath({ sponsorshipShouldFail: true });
+    const client = makeClient();
+    const pub = testPasskeyKeypair().publicKey;
+    await expect(
+      client.passkey.createAccountWithSession({
+        credential: {
+          credentialId: new Uint8Array([1, 2, 3]),
+          publicKeyBytes: pub,
+          rpId: "t",
+        },
+        sessionDurationSlots: 1_000n,
+      }),
+    ).rejects.toThrow(/simulated sponsorship failure/);
+    expect(sessionInstructionCalls).toBe(0);
+  });
+});

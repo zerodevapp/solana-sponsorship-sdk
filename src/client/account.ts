@@ -26,6 +26,14 @@ import type { ZeroDevSponsorClient } from "./index.js";
 export type AttachAccountParams = {
   wallet: PasskeyWallet;
   client: ZeroDevSponsorClient;
+  /**
+   * Internal — supplied by `client.passkey.*` so `account.createSession`
+   * can resolve the per-credential `PasskeySigner` from the client's cache
+   * when the caller omits `passkeySigner` from `createSession({...})`.
+   * External `attachAccount` callers can leave this undefined and pass
+   * `passkeySigner` explicitly on every `createSession`.
+   */
+  signerLookup?: (credentialId: Uint8Array) => PasskeySigner | undefined;
 };
 
 /**
@@ -77,13 +85,16 @@ export interface PasskeyAccount {
    * for `durationSlots` slots. Routes the sponsor fee-payer lookup through
    * `client.getFeePayer()` so the client's cache is honored.
    *
-   * `passkeySigner` is required for now; once Task 8 wires the
-   * `client.passkey` namespace signer cache this becomes optional and
-   * falls back to the cached signer for this account.
+   * `passkeySigner` is optional. When omitted, the account looks up the
+   * signer from the `client.passkey` namespace cache via the credential id
+   * the account was attached with — primed by `client.passkey.createAccount`
+   * and `client.passkey.attachAccount`. If the cache has no entry, an
+   * actionable error is thrown asking the caller to pass `passkeySigner`
+   * explicitly or attach via `client.passkey.attachAccount`.
    */
   createSession(params: {
     durationSlots: bigint;
-    passkeySigner: PasskeySigner;
+    passkeySigner?: PasskeySigner;
   }): Promise<{ session: SessionKey; signature: string }>;
   /**
    * Serialize `session` as a JSON string bound to this account's wallet
@@ -102,10 +113,21 @@ export interface PasskeyAccount {
 export async function attachAccount(
   params: AttachAccountParams,
 ): Promise<PasskeyAccount> {
-  const { client, wallet } = params;
+  const { client, wallet, signerLookup } = params;
   const swig = await fetchSwig(client.solanaRpc, wallet.address);
   const depositAddress = await getSwigWalletAddress(swig);
   const walletAddress = wallet.address;
+
+  const resolvePasskeySigner = (
+    explicit: PasskeySigner | undefined,
+  ): PasskeySigner => {
+    if (explicit) return explicit;
+    const cached = signerLookup?.(wallet.credentialId);
+    if (cached) return cached;
+    throw new Error(
+      "account.createSession: passkeySigner not found in cache — pass passkeySigner explicitly or attach via client.passkey.attachAccount",
+    );
+  };
 
   const send = async ({
     signWith,
@@ -154,7 +176,7 @@ export async function attachAccount(
     createSession({ durationSlots, passkeySigner }) {
       return createSessionInternal({
         wallet: walletAddress,
-        passkeySigner,
+        passkeySigner: resolvePasskeySigner(passkeySigner),
         durationSlots,
         client,
       });
