@@ -20,3 +20,29 @@ export class SessionBootstrapError extends Error {
     this.cause = cause;
   }
 }
+
+export class WrongAccountError extends Error {
+  readonly name = "WrongAccountError";
+
+  constructor(
+    readonly serializedWallet: string,
+    readonly importingWallet: string,
+  ) {
+    super(
+      `importSession: serialized walletAddress (${serializedWallet}) does not match account (${importingWallet})`,
+    );
+  }
+}
+
+export class AttachAccountMismatchError extends Error {
+  readonly name = "AttachAccountMismatchError";
+
+  constructor(
+    readonly walletAddress: string,
+    readonly reason: string,
+  ) {
+    super(
+      `attachAccount: swig at ${walletAddress} does not match supplied credential: ${reason}`,
+    );
+  }
+}
