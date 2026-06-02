@@ -33,8 +33,6 @@ const swigMock = buildSwigKitMockFactory({
 mock.module("@swig-wallet/kit", swigMock.factory);
 
 import { createZeroDevSponsorClient } from "../../client";
-import { INTERNAL_SIGNER_CACHE } from "../../client/passkey-namespace";
-import { hexCredentialId } from "../../passkey/extract";
 import {
   AttachAccountMismatchError,
   CredentialMismatchError,
@@ -214,7 +212,7 @@ describe("client.passkey.createAccount", () => {
     expect(a.account.address).not.toBe(b.account.address);
   });
 
-  it("caches PasskeySigner across two createAccount calls with same credentialId", async () => {
+  it("lets accounts created with the same credential create sessions without explicit passkeySigner", async () => {
     setupHappyPath();
     const client = makeClient();
     const pub = testPasskeyKeypair().publicKey;
@@ -228,16 +226,11 @@ describe("client.passkey.createAccount", () => {
     const { account: a1 } = await client.passkey.createAccount({ credential });
     const { account: a2 } = await client.passkey.createAccount({ credential });
 
-    // Both calls succeed; the cache is exposed via the test hook so we can
-    // verify the same signer reference is reused (single PasskeySigner per
-    // credentialId).
     expect(a1.credentialId).toBe(credentialId);
     expect(a2.credentialId).toBe(credentialId);
-    const cache = (
-      client.passkey as unknown as { [INTERNAL_SIGNER_CACHE]: Map<string, unknown> }
-    )[INTERNAL_SIGNER_CACHE];
-    expect(cache.has(hexCredentialId(credentialId))).toBe(true);
-    expect(cache.size).toBe(1);
+    await a1.createSession({ durationSlots: 1_000n });
+    await a2.createSession({ durationSlots: 1_000n });
+    expect(swigMock.counters.getCreateSessionInstructionsCalls).toBe(2);
   });
 
   it("rejects re-use of credentialId with a different rpId (CredentialMismatchError) BEFORE broadcast", async () => {
@@ -452,9 +445,6 @@ describe("client.passkey.attachAccount", () => {
     setupHappyPath();
     setRolesForAttach([]);
     const client = makeClient();
-    const cache = (
-      client.passkey as unknown as { [INTERNAL_SIGNER_CACHE]: Map<string, unknown> }
-    )[INTERNAL_SIGNER_CACHE];
     const pub = testPasskeyKeypair().publicKey;
     const credentialId = new Uint8Array([42]);
 
@@ -465,21 +455,15 @@ describe("client.passkey.attachAccount", () => {
       }),
     ).rejects.toBeInstanceOf(AttachAccountMismatchError);
 
-    // The failed attach must not have committed the signer — otherwise a
-    // retry with the correct walletAddress (or a swap to a different
-    // credential reusing the same Uint8Array buffer) would be permanently
-    // poisoned client-side.
-    expect(cache.size).toBe(0);
-
-    // Recover: enable the role mock and retry the attach with the same
-    // credential — must succeed (cache wasn't poisoned).
+    // Recover: enable the role mock and retry the attach with the same credential.
     setRolesForAttach([{ id: 0, isSessionBased: () => true }]);
     const account = await client.passkey.attachAccount({
       walletAddress: address("So11111111111111111111111111111111111111112"),
       credential: { credentialId, publicKeyBytes: pub, rpId: "t" },
     });
     expect(account.address).toBeDefined();
-    expect(cache.size).toBe(1);
+    await account.createSession({ durationSlots: 1_000n });
+    expect(swigMock.counters.getCreateSessionInstructionsCalls).toBe(1);
   });
 
   it("primes the signer cache so account.createSession resolves without explicit passkeySigner", async () => {

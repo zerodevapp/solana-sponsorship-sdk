@@ -104,20 +104,12 @@ export type CreateAccountWithSessionResult =
       walletError: WalletConfirmationError;
     };
 
-/**
- * Internal test seam for the per-credential signer cache. Public entrypoints
- * do not export this symbol.
- */
-export const INTERNAL_SIGNER_CACHE = Symbol("zerodev/passkey/signerCache");
-
 export interface PasskeyNamespace {
   createAccount(params: CreateAccountParams): Promise<CreateAccountResult>;
   attachAccount(params: AttachAccountByAddressParams): Promise<PasskeyAccount>;
   createAccountWithSession(
     params: CreateAccountWithSessionParams,
   ): Promise<CreateAccountWithSessionResult>;
-  /** Internal signer cache, reachable only by importing the test seam symbol. */
-  readonly [INTERNAL_SIGNER_CACHE]: Map<string, PasskeySigner>;
 }
 
 export function createPasskeyNamespace(
@@ -338,6 +330,5 @@ export function createPasskeyNamespace(
     createAccount,
     attachAccount: attachAccountByAddress,
     createAccountWithSession,
-    [INTERNAL_SIGNER_CACHE]: signerCache,
   };
 }
