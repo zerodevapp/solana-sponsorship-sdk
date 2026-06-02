@@ -122,4 +122,30 @@ describe("buildCreateMultiAuthoritySwigTx", () => {
     ).rejects.toThrow(/at least one authority/);
     expect(builderCalls).toBe(0);
   });
+
+  it("rejects duplicate authorities (would brick the wallet)", async () => {
+    resetCounters();
+    const pub = testPasskeyKeypair().publicKey;
+    await expect(
+      buildCreateMultiAuthoritySwigTx({
+        sponsor: "FeePayer11111111111111111111111111111111111" as Address,
+        latestBlockhash: { blockhash: "x".repeat(43), lastValidBlockHeight: 1n },
+        passkeyPublicKeyBytes: pub,
+        authorities: ["session", "session"],
+        walletId: new Uint8Array(32).fill(9),
+      }),
+    ).rejects.toThrow(/must not contain duplicates/);
+    expect(builderCalls).toBe(0);
+
+    await expect(
+      buildCreateMultiAuthoritySwigTx({
+        sponsor: "FeePayer11111111111111111111111111111111111" as Address,
+        latestBlockhash: { blockhash: "x".repeat(43), lastValidBlockHeight: 1n },
+        passkeyPublicKeyBytes: pub,
+        authorities: ["direct", "direct"],
+        walletId: new Uint8Array(32).fill(9),
+      }),
+    ).rejects.toThrow(/must not contain duplicates/);
+    expect(builderCalls).toBe(0);
+  });
 });

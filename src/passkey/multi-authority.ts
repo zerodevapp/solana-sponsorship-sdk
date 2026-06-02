@@ -37,6 +37,15 @@ export async function buildCreateMultiAuthoritySwigTx(
       "buildCreateMultiAuthoritySwigTx: at least one authority required",
     );
   }
+  if (new Set(params.authorities).size !== params.authorities.length) {
+    // Two identical authority kinds (e.g. ['session','session']) would
+    // produce a swig with two roles of the same kind — `requireSession
+    // PasskeyRoleId` then refuses on `roles.length > 1` and the wallet
+    // is permanently bricked. Fail at build time instead.
+    throw new Error(
+      "buildCreateMultiAuthoritySwigTx: authorities must not contain duplicates",
+    );
+  }
 
   const walletAddress = await findSwigPda(params.walletId);
   const actions = Actions.set().all().get();

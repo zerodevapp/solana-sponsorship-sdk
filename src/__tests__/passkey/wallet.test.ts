@@ -151,6 +151,21 @@ function setupHappyPath(opts: {
           JSON.stringify({ jsonrpc: "2.0", id: body.id, result: currentSlot }),
         );
       }
+      if (body.method === "getSignatureStatuses") {
+        // createAccount now confirms the broadcast before attachAccount
+        // (defends real RPC against the "PDA not yet visible" race). Tests
+        // here don't care about the confirmation gate — default to confirmed.
+        return new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: {
+              context: { slot: currentSlot },
+              value: [{ confirmationStatus: "confirmed", err: null }],
+            },
+          }),
+        );
+      }
       return new Response(
         JSON.stringify({
           jsonrpc: "2.0",

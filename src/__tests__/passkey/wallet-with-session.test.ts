@@ -240,12 +240,11 @@ afterEach(() => {
 });
 
 describe("client.passkey.createAccountWithSession", () => {
-  it("rejects invalid walletConfirmation config (maxAttempts < 1)", async () => {
-    // NB: under the new shape the wallet broadcast precedes the confirmation
-    // resolve step, so we can't preserve the old "no broadcast yet" guard —
-    // the relevant invariant is that the invalid config still surfaces as a
-    // RangeError thrown from confirm()/the bootstrap flow.
-    setupHappyPath();
+  it("rejects invalid walletConfirmation config BEFORE wallet broadcast (no sponsored tx is incurred)", async () => {
+    // Restored legacy invariant: invalid walletConfirmation must surface
+    // synchronously, before the wallet sponsorship is even attempted. A
+    // caller passing maxAttempts: 0 must not pay for an on-chain swig.
+    const { sponsorshipCallCount } = setupHappyPath();
     const client = makeClient();
     const pub = testPasskeyKeypair().publicKey;
     await expect(
@@ -255,6 +254,7 @@ describe("client.passkey.createAccountWithSession", () => {
         walletConfirmation: { maxAttempts: 0 },
       }),
     ).rejects.toThrow(/maxAttempts/);
+    expect(sponsorshipCallCount()).toBe(0);
   });
 
   it("happy path: returns kind=ok with wallet + both signatures + session", async () => {
@@ -331,7 +331,7 @@ describe("client.passkey.createAccountWithSession", () => {
     expect(sessionInstructionCalls).toBe(0);
   });
 
-  it("propagates explicit wallet creation transaction failures", async () => {
+  it("returns kind=session_failed on explicit wallet creation transaction failures (wallet broadcast already happened — preserve recoverable state)", async () => {
     setupHappyPath({
       signatureStatusesQueue: [
         {
@@ -343,12 +343,16 @@ describe("client.passkey.createAccountWithSession", () => {
     const client = makeClient();
     const pub = testPasskeyKeypair().publicKey;
 
-    await expect(
-      client.passkey.createAccountWithSession({
-        credential: { credentialId: new Uint8Array([1, 2, 3]), publicKeyBytes: pub, rpId: "t" },
-        sessionDurationSlots: 1_000n,
-      }),
-    ).rejects.toThrow(/wallet creation transaction failed/i);
+    const result = await client.passkey.createAccountWithSession({
+      credential: { credentialId: new Uint8Array([1, 2, 3]), publicKeyBytes: pub, rpId: "t" },
+      sessionDurationSlots: 1_000n,
+    });
+    expect(result.kind).toBe("session_failed");
+    if (result.kind !== "session_failed") throw new Error("type narrowing");
+    expect(result.walletSignature).toBe(WALLET_SIG);
+    expect(result.account.address).toBeDefined();
+    expect(result.sessionError).toBeInstanceOf(SessionBootstrapError);
+    expect(result.sessionError.message).toMatch(/wallet creation/i);
     expect(sessionInstructionCalls).toBe(0);
   });
 

@@ -202,6 +202,8 @@ const { signature } = await account.transferSol({
 });
 ```
 
+The `PasskeySigner` is auto-resolved from the same per-credential cache that `account.createSession` uses — primed by `client.passkey.createAccount` / `client.passkey.attachAccount`. Pass an explicit `{ kind: "passkey", signer }` only when you need to override the cached entry or when the cache cannot be primed.
+
 This works because `client.passkey.createAccount` creates ONE swig wallet with BOTH authorities (session and direct) by default. If you want a session-only or direct-only account, pass `authorities: ['session']` or `authorities: ['direct']`.
 
 ### Step 5 — Persist and rehydrate sessions

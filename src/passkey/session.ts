@@ -43,6 +43,11 @@ export type CreateSessionInternalParams = {
 export async function createSessionInternal(
   params: CreateSessionInternalParams,
 ): Promise<{ session: SessionKey; signature: string }> {
+  if (params.durationSlots <= 0n) {
+    throw new Error(
+      `durationSlots must be > 0 (got ${params.durationSlots}) — a session with zero or negative duration would be expired on creation`,
+    );
+  }
   if (params.durationSlots > MAX_SESSION_SLOTS) {
     throw new Error(
       `durationSlots (${params.durationSlots}) exceeds max session length (${MAX_SESSION_SLOTS} slots)`,
@@ -58,7 +63,7 @@ export async function createSessionInternal(
 
   const [sponsor, latestBlockhash, currentSlot, swig] = await Promise.all([
     params.client.getFeePayer(),
-    params.client.solanaRpc.getLatestBlockhash().send(),
+    params.client.solanaRpc.getLatestBlockhash({ commitment: "finalized" }).send(),
     params.client.solanaRpc.getSlot().send(),
     fetchSwig(params.client.solanaRpc, params.wallet),
   ]);

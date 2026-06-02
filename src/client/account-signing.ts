@@ -20,8 +20,12 @@ import type {
 
 import type { SignWith } from "./account.js";
 
-type PasskeySignWith = Extract<SignWith, { kind: "passkey" }>;
+// `SignWith` allows `{kind:'passkey', signer?}` at the public boundary —
+// `account.send` resolves the optional cache fallback before calling into
+// this layer, so the inner contract is "signer is required, period".
+type PasskeySignWith = { kind: "passkey"; signer: PasskeySigner };
 type Ed25519SignWith = Extract<SignWith, { kind: "ed25519" }>;
+export type ResolvedSignWith = SessionKey | PasskeySignWith | Ed25519SignWith;
 
 type AccountSignInstructionOptions = {
   payer: Address;
@@ -30,7 +34,7 @@ type AccountSignInstructionOptions = {
 };
 
 type AccountSigningContext = {
-  signWith: SignWith;
+  signWith: ResolvedSignWith;
   instructions: IInstruction[];
   currentSwig: Swig;
   getCurrentSlot: () => Promise<bigint>;
@@ -137,7 +141,9 @@ async function resolveSessionSigningPlan(
   };
 }
 
-function isPasskeySignWith(signWith: SignWith): signWith is PasskeySignWith {
+function isPasskeySignWith(
+  signWith: ResolvedSignWith,
+): signWith is PasskeySignWith {
   return (
     typeof signWith === "object" &&
     "kind" in signWith &&
@@ -145,7 +151,9 @@ function isPasskeySignWith(signWith: SignWith): signWith is PasskeySignWith {
   );
 }
 
-function isEd25519SignWith(signWith: SignWith): signWith is Ed25519SignWith {
+function isEd25519SignWith(
+  signWith: ResolvedSignWith,
+): signWith is Ed25519SignWith {
   return (
     typeof signWith === "object" &&
     "kind" in signWith &&

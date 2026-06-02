@@ -4,6 +4,7 @@ import {
   type KeyPairSigner,
 } from "@solana/kit";
 import { fetchSwig, getSwigWalletAddress } from "@swig-wallet/kit";
+import type { Swig } from "@swig-wallet/lib";
 
 import { createSessionInternal } from "../passkey/session.js";
 import type {
@@ -13,7 +14,10 @@ import type {
   SignatureConfirmationOptions,
 } from "../passkey/types.js";
 
-import { buildAccountSendPayload } from "./account-signing.js";
+import {
+  buildAccountSendPayload,
+  type ResolvedSignWith,
+} from "./account-signing.js";
 import {
   exportSession as exportSessionImpl,
   importSession as importSessionImpl,
@@ -34,14 +38,28 @@ export type AttachAccountParams = {
    * `passkeySigner` explicitly on every `createSession`.
    */
   signerLookup?: (credentialId: Uint8Array) => PasskeySigner | undefined;
+  /**
+   * Internal — when `client.passkey.attachAccount` already had to
+   * `fetchSwig` (to verify the credential matches an on-chain role),
+   * it threads the result here so this layer doesn't re-fetch. Eliminates
+   * the redundant RPC round-trip and closes the TOCTOU window between
+   * the two reads.
+   */
+  swig?: Swig;
 };
 
 /**
  * Authority that approves the inner instructions on the swig wallet.
+ *
+ * For `{ kind: "passkey" }` the `signer` is optional — when omitted, the
+ * account resolves it from the same per-credential cache that
+ * `account.createSession` uses (primed by `client.passkey.createAccount`
+ * and `client.passkey.attachAccount`). Pass `signer` explicitly to override
+ * the cached entry or when the cache cannot be primed.
  */
 export type SignWith =
   | SessionKey
-  | { kind: "passkey"; signer: PasskeySigner }
+  | { kind: "passkey"; signer?: PasskeySigner }
   | { kind: "ed25519"; signer: KeyPairSigner };
 
 export type AccountSendParams = {
@@ -114,18 +132,20 @@ export async function attachAccount(
   params: AttachAccountParams,
 ): Promise<PasskeyAccount> {
   const { client, wallet, signerLookup } = params;
-  const swig = await fetchSwig(client.solanaRpc, wallet.address);
+  const swig =
+    params.swig ?? (await fetchSwig(client.solanaRpc, wallet.address));
   const depositAddress = await getSwigWalletAddress(swig);
   const walletAddress = wallet.address;
 
   const resolvePasskeySigner = (
     explicit: PasskeySigner | undefined,
+    callerLabel: string,
   ): PasskeySigner => {
     if (explicit) return explicit;
     const cached = signerLookup?.(wallet.credentialId);
     if (cached) return cached;
     throw new Error(
-      "account.createSession: passkeySigner not found in cache — pass passkeySigner explicitly or attach via client.passkey.attachAccount",
+      `${callerLabel}: passkeySigner not found in cache — pass it explicitly or attach via client.passkey.attachAccount`,
     );
   };
 
@@ -134,12 +154,24 @@ export async function attachAccount(
     instructions,
     confirm,
   }: AccountSendParams): Promise<AccountSendResult> => {
+    // Resolve passkey signer at the public boundary so the inner
+    // signing layer keeps its `signer: PasskeySigner` invariant.
+    const resolvedSignWith: ResolvedSignWith =
+      typeof signWith === "object" &&
+      "kind" in signWith &&
+      signWith.kind === "passkey"
+        ? {
+            kind: "passkey",
+            signer: resolvePasskeySigner(signWith.signer, "account.send"),
+          }
+        : signWith;
+
     const [currentSwig, feePayer] = await Promise.all([
       fetchSwig(client.solanaRpc, walletAddress),
       client.getFeePayer(),
     ]);
     const sendPayload = await buildAccountSendPayload({
-      signWith,
+      signWith: resolvedSignWith,
       instructions,
       currentSwig,
       getCurrentSlot: async () => BigInt(await client.solanaRpc.getSlot().send()),
@@ -176,7 +208,7 @@ export async function attachAccount(
     createSession({ durationSlots, passkeySigner }) {
       return createSessionInternal({
         wallet: walletAddress,
-        passkeySigner: resolvePasskeySigner(passkeySigner),
+        passkeySigner: resolvePasskeySigner(passkeySigner, "account.createSession"),
         durationSlots,
         client,
       });

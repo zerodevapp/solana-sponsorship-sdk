@@ -5,7 +5,11 @@ import {
   type SolanaRpcApi,
 } from "@solana/kit";
 
-import { SessionExpiredError, WrongAccountError } from "../passkey/errors.js";
+import {
+  MalformedSessionBlobError,
+  SessionExpiredError,
+  WrongAccountError,
+} from "../passkey/errors.js";
 import type { SessionKey } from "../passkey/types.js";
 
 const VERSION = 1 as const;
@@ -51,12 +55,7 @@ export async function importSession(
   serialized: string,
   options: ImportSessionOptions,
 ): Promise<SessionKey> {
-  const parsed = JSON.parse(serialized) as ExportedSession;
-  if (parsed.v !== VERSION) {
-    throw new Error(
-      `importSession: unsupported session format version ${parsed.v} (expected ${VERSION})`,
-    );
-  }
+  const parsed = parseSessionBlob(serialized);
   if (parsed.walletAddress !== options.walletAddress) {
     throw new WrongAccountError(parsed.walletAddress, options.walletAddress);
   }
@@ -69,13 +68,45 @@ export async function importSession(
 
   const seed = base64UrlToBytes(parsed.secret);
   if (seed.length !== 32) {
-    throw new Error(
-      `importSession: secret must decode to 32 bytes (got ${seed.length})`,
+    throw new MalformedSessionBlobError(
+      `secret must decode to 32 bytes (got ${seed.length})`,
     );
   }
   const signer = await createKeyPairSignerFromPrivateKeyBytes(seed, true);
 
   return { signer, expiresAtSlot };
+}
+
+function parseSessionBlob(serialized: string): ExportedSession {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(serialized);
+  } catch (e) {
+    throw new MalformedSessionBlobError("not valid JSON", e);
+  }
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new MalformedSessionBlobError(
+      "payload must be a JSON object",
+    );
+  }
+  const candidate = raw as Record<string, unknown>;
+  if (candidate.v !== VERSION) {
+    throw new MalformedSessionBlobError(
+      `unsupported session format version ${String(candidate.v)} (expected ${VERSION})`,
+    );
+  }
+  if (typeof candidate.secret !== "string") {
+    throw new MalformedSessionBlobError("`secret` must be a string");
+  }
+  if (typeof candidate.expiresAtSlot !== "string") {
+    throw new MalformedSessionBlobError(
+      "`expiresAtSlot` must be a decimal string",
+    );
+  }
+  if (typeof candidate.walletAddress !== "string") {
+    throw new MalformedSessionBlobError("`walletAddress` must be a string");
+  }
+  return candidate as unknown as ExportedSession;
 }
 
 function base64UrlToBytes(s: string): Uint8Array {

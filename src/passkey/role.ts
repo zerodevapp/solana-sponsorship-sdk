@@ -16,7 +16,12 @@ export function requireSessionPasskeyRoleId(
   const roles = swig
     .findRolesByAuthorityAddress(signer.publicKeyBytes)
     .filter(isSessionRole);
-  return selectSingleRole(roles, "session passkey role", wallet).id;
+  return selectSingleRole(
+    roles,
+    "session passkey role",
+    wallet,
+    "Was the account created with authorities including 'session'? If you only need direct passkey signing, use account.send({signWith: {kind: 'passkey'}}).",
+  ).id;
 }
 
 export function requireDirectPasskeyRoleId(
@@ -27,16 +32,23 @@ export function requireDirectPasskeyRoleId(
   const roles = swig
     .findRolesByAuthorityAddress(signer.publicKeyBytes)
     .filter(isDirectRole);
-  return selectSingleRole(roles, "direct passkey role", wallet).id;
+  return selectSingleRole(
+    roles,
+    "direct passkey role",
+    wallet,
+    "Was the account created with authorities including 'direct'? Session-only accounts can sign via account.send({signWith: session}).",
+  ).id;
 }
 
 function selectSingleRole<TRole extends { id: number }>(
   roles: TRole[],
   description: string,
   wallet: Address,
+  hint?: string,
 ): TRole {
   if (roles.length === 0) {
-    throw new Error(`no ${description} found on swig ${wallet}`);
+    const suffix = hint ? ` ${hint}` : "";
+    throw new Error(`no ${description} found on swig ${wallet}.${suffix}`);
   }
   if (roles.length > 1) {
     throw new Error(

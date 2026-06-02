@@ -21,7 +21,10 @@ mock.module("@swig-wallet/kit", () => ({
 
 import { attachAccount } from "../../client/account";
 import { createZeroDevSponsorClient } from "../../client";
-import { WrongAccountError } from "../../passkey/errors";
+import {
+  MalformedSessionBlobError,
+  WrongAccountError,
+} from "../../passkey/errors";
 import type {
   PasskeyWallet,
   SessionKey,
@@ -131,5 +134,64 @@ describe("account.importSession", () => {
     await expect(accountB.importSession(blob)).rejects.toBeInstanceOf(
       WrongAccountError,
     );
+  });
+
+  it("throws MalformedSessionBlobError on structurally invalid input", async () => {
+    const client = makeClient();
+    const account = await attachAccount({
+      wallet: makeWallet(WALLET_A),
+      client,
+    });
+
+    // Invalid JSON.
+    await expect(account.importSession("not json {")).rejects.toBeInstanceOf(
+      MalformedSessionBlobError,
+    );
+
+    // JSON null / array / scalar — not an object.
+    await expect(account.importSession("null")).rejects.toBeInstanceOf(
+      MalformedSessionBlobError,
+    );
+    await expect(account.importSession("[]")).rejects.toBeInstanceOf(
+      MalformedSessionBlobError,
+    );
+    await expect(account.importSession('"hello"')).rejects.toBeInstanceOf(
+      MalformedSessionBlobError,
+    );
+
+    // Object missing required fields / wrong types.
+    await expect(
+      account.importSession(JSON.stringify({})),
+    ).rejects.toBeInstanceOf(MalformedSessionBlobError);
+    await expect(
+      account.importSession(
+        JSON.stringify({
+          v: 1,
+          secret: "abc",
+          expiresAtSlot: "100",
+          walletAddress: undefined,
+        }),
+      ),
+    ).rejects.toBeInstanceOf(MalformedSessionBlobError);
+    await expect(
+      account.importSession(
+        JSON.stringify({
+          v: 2,
+          secret: "abc",
+          expiresAtSlot: "100",
+          walletAddress: WALLET_A,
+        }),
+      ),
+    ).rejects.toBeInstanceOf(MalformedSessionBlobError);
+    await expect(
+      account.importSession(
+        JSON.stringify({
+          v: 1,
+          secret: 123,
+          expiresAtSlot: "100",
+          walletAddress: WALLET_A,
+        }),
+      ),
+    ).rejects.toBeInstanceOf(MalformedSessionBlobError);
   });
 });

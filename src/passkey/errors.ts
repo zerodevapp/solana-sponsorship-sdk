@@ -46,3 +46,59 @@ export class AttachAccountMismatchError extends Error {
     );
   }
 }
+
+/**
+ * Thrown by `client.passkey.createAccount` when the wallet was successfully
+ * broadcast but its confirmation either timed out or surfaced an on-chain
+ * failure. Carries the wallet `signature` and intended `walletAddress` so
+ * callers can recover (look up the on-chain wallet, retry confirmation, or
+ * surface a clear error to the user).
+ */
+export class WalletConfirmationError extends Error {
+  readonly name = "WalletConfirmationError";
+
+  constructor(
+    readonly walletAddress: string,
+    readonly signature: string,
+    readonly kind: "failed" | "timeout",
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+/**
+ * Thrown by `account.importSession` when the supplied blob is not a valid
+ * exported session payload (malformed JSON, wrong shape, wrong version).
+ * Distinct from `WrongAccountError`, which signals a structurally valid
+ * blob bound to a different account.
+ */
+export class MalformedSessionBlobError extends Error {
+  readonly name = "MalformedSessionBlobError";
+
+  constructor(
+    readonly reason: string,
+    readonly cause?: unknown,
+  ) {
+    super(`importSession: malformed session blob: ${reason}`);
+  }
+}
+
+/**
+ * Thrown by `client.passkey` cache layer when a re-used `credentialId`
+ * arrives with a different `rpId` or `publicKeyBytes` than the cached
+ * entry. Signals a programming bug or session-state corruption — should
+ * not be silently swallowed.
+ */
+export class CredentialMismatchError extends Error {
+  readonly name = "CredentialMismatchError";
+
+  constructor(
+    readonly credentialIdHex: string,
+    readonly field: "rpId" | "publicKeyBytes",
+  ) {
+    super(
+      `credential cache: existing entry for credentialId ${credentialIdHex} has a different ${field}. The cache is keyed by credentialId and refuses to overwrite — pass a distinct credentialId or clear the client before re-attaching.`,
+    );
+  }
+}

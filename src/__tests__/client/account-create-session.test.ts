@@ -203,6 +203,24 @@ describe("account.createSession", () => {
     ).rejects.toThrow(/exceeds max session length/);
   });
 
+  it("rejects durationSlots <= 0 (zero/negative produces a session that's expired on creation)", async () => {
+    setupHappyPath();
+    const client = makeClient();
+    const pub = testPasskeyKeypair().publicKey;
+    const account = await attachAccount({
+      wallet: makeWallet(pub),
+      client,
+    });
+    const passkeySigner = makePasskeySigner(pub);
+
+    await expect(
+      account.createSession({ durationSlots: 0n, passkeySigner }),
+    ).rejects.toThrow(/durationSlots must be > 0/);
+    await expect(
+      account.createSession({ durationSlots: -1n, passkeySigner }),
+    ).rejects.toThrow(/durationSlots must be > 0/);
+  });
+
   it("returns { session, signature } shape with the expected fields", async () => {
     setupHappyPath({ currentSlot: 500 });
     const client = makeClient();

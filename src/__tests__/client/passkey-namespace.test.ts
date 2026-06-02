@@ -89,6 +89,7 @@ import { createZeroDevSponsorClient } from "../../client";
 import { hexCredentialId } from "../../passkey/extract";
 import {
   AttachAccountMismatchError,
+  CredentialMismatchError,
   SessionBootstrapError,
 } from "../../passkey/errors";
 
@@ -321,6 +322,39 @@ describe("client.passkey.createAccount", () => {
     ).rejects.toThrow(/at least one authority/);
   });
 
+  it("rejects non-32-byte walletId at the public boundary (no sponsored tx broadcast)", async () => {
+    const { calls } = setupHappyPath();
+    const client = makeClient();
+    const pub = testPasskeyKeypair().publicKey;
+
+    await expect(
+      client.passkey.createAccount({
+        credential: {
+          credentialId: new Uint8Array([1]),
+          publicKeyBytes: pub,
+          rpId: "t",
+        },
+        walletId: new Uint8Array(16),
+      }),
+    ).rejects.toThrow(/walletId must be exactly 32 bytes/);
+
+    await expect(
+      client.passkey.createAccount({
+        credential: {
+          credentialId: new Uint8Array([1]),
+          publicKeyBytes: pub,
+          rpId: "t",
+        },
+        walletId: new Uint8Array(33),
+      }),
+    ).rejects.toThrow(/walletId must be exactly 32 bytes/);
+
+    // No sponsorship attempt should have been made.
+    expect(
+      calls.some((c) => c.method === "zd_sponsorSolanaTransaction"),
+    ).toBe(false);
+  });
+
   it("caches PasskeySigner across two createAccount calls with same credentialId", async () => {
     setupHappyPath();
     const client = makeClient();
@@ -343,6 +377,39 @@ describe("client.passkey.createAccount", () => {
     const cache = (client.passkey as any)._signerCache as Map<string, unknown>;
     expect(cache.has(hexCredentialId(credentialId))).toBe(true);
     expect(cache.size).toBe(1);
+  });
+
+  it("rejects re-use of credentialId with a different rpId (CredentialMismatchError)", async () => {
+    setupHappyPath();
+    const client = makeClient();
+    const pub = testPasskeyKeypair().publicKey;
+    const credentialId = new Uint8Array([1, 2, 3, 4]);
+
+    await client.passkey.createAccount({
+      credential: { credentialId, publicKeyBytes: pub, rpId: "first.app" },
+    });
+    await expect(
+      client.passkey.createAccount({
+        credential: { credentialId, publicKeyBytes: pub, rpId: "second.app" },
+      }),
+    ).rejects.toBeInstanceOf(CredentialMismatchError);
+  });
+
+  it("rejects re-use of credentialId with different publicKeyBytes (CredentialMismatchError)", async () => {
+    setupHappyPath();
+    const client = makeClient();
+    const pub1 = testPasskeyKeypair(7).publicKey;
+    const pub2 = testPasskeyKeypair(11).publicKey;
+    const credentialId = new Uint8Array([9, 9, 9]);
+
+    await client.passkey.createAccount({
+      credential: { credentialId, publicKeyBytes: pub1, rpId: "same.app" },
+    });
+    await expect(
+      client.passkey.createAccount({
+        credential: { credentialId, publicKeyBytes: pub2, rpId: "same.app" },
+      }),
+    ).rejects.toBeInstanceOf(CredentialMismatchError);
   });
 });
 
@@ -465,7 +532,7 @@ describe("client.passkey.createAccountWithSession", () => {
     expect(sessionInstructionCalls).toBe(0);
   });
 
-  it("throws on wallet confirmation failure (no partial result)", async () => {
+  it("returns kind: 'session_failed' on wallet confirmation failure (wallet broadcast already cost SOL — preserve recoverable state)", async () => {
     setupHappyPath({
       signatureStatusesQueue: [
         {
@@ -476,17 +543,21 @@ describe("client.passkey.createAccountWithSession", () => {
     });
     const client = makeClient();
     const pub = testPasskeyKeypair().publicKey;
-    await expect(
-      client.passkey.createAccountWithSession({
-        credential: {
-          credentialId: new Uint8Array([1, 2, 3]),
-          publicKeyBytes: pub,
-          rpId: "t",
-        },
-        sessionDurationSlots: 1_000n,
-        walletConfirmation: { intervalMs: 0, maxAttempts: 1 },
-      }),
-    ).rejects.toThrow(/wallet creation transaction failed/i);
+    const result = await client.passkey.createAccountWithSession({
+      credential: {
+        credentialId: new Uint8Array([1, 2, 3]),
+        publicKeyBytes: pub,
+        rpId: "t",
+      },
+      sessionDurationSlots: 1_000n,
+      walletConfirmation: { intervalMs: 0, maxAttempts: 1 },
+    });
+    expect(result.kind).toBe("session_failed");
+    if (result.kind !== "session_failed") throw new Error("type narrowing");
+    expect(result.account.address).toBeDefined();
+    expect(result.walletSignature).toBe(TEST_SIGNATURE);
+    expect(result.sessionError).toBeInstanceOf(SessionBootstrapError);
+    expect(result.sessionError.message).toMatch(/wallet creation/i);
     expect(sessionInstructionCalls).toBe(0);
   });
 
@@ -505,5 +576,34 @@ describe("client.passkey.createAccountWithSession", () => {
       }),
     ).rejects.toThrow(/simulated sponsorship failure/);
     expect(sessionInstructionCalls).toBe(0);
+  });
+
+  it("forwards walletId to createAccount so the address is deterministic", async () => {
+    setupHappyPath();
+    const client = makeClient();
+    const pub = testPasskeyKeypair().publicKey;
+    const walletId = new Uint8Array(32).fill(0xaa);
+
+    const r1 = await client.passkey.createAccountWithSession({
+      credential: {
+        credentialId: new Uint8Array([1]),
+        publicKeyBytes: pub,
+        rpId: "t",
+      },
+      sessionDurationSlots: 1_000n,
+      walletId,
+    });
+    const r2 = await client.passkey.createAccountWithSession({
+      credential: {
+        credentialId: new Uint8Array([1]),
+        publicKeyBytes: pub,
+        rpId: "t",
+      },
+      sessionDurationSlots: 1_000n,
+      walletId,
+    });
+
+    if (r1.kind !== "ok" || r2.kind !== "ok") throw new Error("type narrowing");
+    expect(r1.account.address).toBe(r2.account.address);
   });
 });

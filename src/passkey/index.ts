@@ -12,6 +12,9 @@ export {
   SessionExpiredError,
   WrongAccountError,
   AttachAccountMismatchError,
+  WalletConfirmationError,
+  MalformedSessionBlobError,
+  CredentialMismatchError,
 } from "./errors.js";
 export { coseToCompressedP256 } from "./cose.js";
 export { spkiToCompressedP256 } from "./spki.js";
