@@ -8,13 +8,15 @@ type SessionAwareRole = {
   isSessionBased: () => boolean;
 };
 
-export function requirePasskeyRoleId(
+export function requireSessionPasskeyRoleId(
   swig: Swig,
   signer: PasskeySigner,
   wallet: Address,
 ): number {
-  const roles = swig.findRolesByAuthorityAddress(signer.publicKeyBytes);
-  return selectSingleRole(roles, "passkey role", wallet).id;
+  const roles = swig
+    .findRolesByAuthorityAddress(signer.publicKeyBytes)
+    .filter(isSessionRole);
+  return selectSingleRole(roles, "session passkey role", wallet).id;
 }
 
 export function requireDirectPasskeyRoleId(
@@ -46,4 +48,8 @@ function selectSingleRole<TRole extends { id: number }>(
 
 function isDirectRole(role: SessionAwareRole): boolean {
   return !role.isSessionBased();
+}
+
+function isSessionRole(role: SessionAwareRole): boolean {
+  return role.isSessionBased();
 }

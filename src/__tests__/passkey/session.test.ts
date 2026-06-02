@@ -2,7 +2,7 @@ import { describe, it, expect, mock, beforeEach } from "bun:test";
 import { address, type Address } from "@solana/kit";
 
 // --- Module-level upstream stubs ----------------------------------------
-type FakeRole = { id: number };
+type FakeRole = { id: number; isSessionBased: () => boolean };
 type FakeSwig = {
   findRolesByAuthorityAddress: (pubkey: Uint8Array) => FakeRole[];
   findRoleBySessionKey: (sessionKey: Address) => FakeRole | null;
@@ -91,7 +91,9 @@ describe("createSessionKey", () => {
   beforeEach(() => {
     getCreateSessionArgs = [];
     stubSwig = {
-      findRolesByAuthorityAddress: () => [{ id: 0 }],
+      findRolesByAuthorityAddress: () => [
+        { id: 0, isSessionBased: () => true },
+      ],
       findRoleBySessionKey: () => null,
     };
   });
@@ -130,7 +132,9 @@ describe("createSessionKey", () => {
 
   it("calls getCreateSessionInstructions with parent role id, session pubkey, duration, sponsor as payer", async () => {
     stubSwig = {
-      findRolesByAuthorityAddress: () => [{ id: 4 }],
+      findRolesByAuthorityAddress: () => [
+        { id: 4, isSessionBased: () => true },
+      ],
       findRoleBySessionKey: () => null,
     };
 
@@ -156,6 +160,27 @@ describe("createSessionKey", () => {
     expect(options.payer).toBe(SPONSOR);
     expect(typeof options.signingFn).toBe("function");
     expect(options.currentSlot).toBe(100n);
+  });
+
+  it("uses the session-backed passkey role when direct and session roles both match", async () => {
+    stubSwig = {
+      findRolesByAuthorityAddress: () => [
+        { id: 4, isSessionBased: () => false },
+        { id: 5, isSessionBased: () => true },
+      ],
+      findRoleBySessionKey: () => null,
+    };
+
+    await createSessionKey({
+      wallet: WALLET,
+      passkeySigner: makePasskeySigner(testPasskeyKeypair().publicKey),
+      durationSlots: 1_500n,
+      sponsorshipRpc: makeSponsorshipRpc({ feePayer: SPONSOR }),
+      solanaRpc: mockSolanaRpc({ slot: 100n }),
+    });
+
+    const [, parentRoleId] = getCreateSessionArgs as [unknown, number];
+    expect(parentRoleId).toBe(5);
   });
 
   it("returns the sponsor's signature", async () => {
@@ -197,6 +222,6 @@ describe("createSessionKey", () => {
         sponsorshipRpc: makeSponsorshipRpc({ feePayer: SPONSOR }),
         solanaRpc: mockSolanaRpc({ slot: 100n }),
       }),
-    ).rejects.toThrow(/no passkey role/i);
+    ).rejects.toThrow(/no session passkey role/i);
   });
 });

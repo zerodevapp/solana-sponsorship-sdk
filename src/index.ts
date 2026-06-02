@@ -10,9 +10,7 @@ export {
     type RpcResponse,
     SponsorshipError,
     createSponsorshipRpc,
-    sponsorTransaction,
-    setTransactionMessageSponsorFeePayer,
-    setTransactionMessageSponsorFeePayerNoopSigner
+    sponsorTransaction
 } from './sponsorship.js'
 
 export {

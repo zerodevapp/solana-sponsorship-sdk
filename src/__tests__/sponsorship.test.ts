@@ -2,13 +2,10 @@ import { describe, it, expect, beforeEach, afterEach, mock } from "bun:test";
 import {
   createSponsorshipRpc,
   sponsorTransaction,
-  setTransactionMessageSponsorFeePayer,
-  setTransactionMessageSponsorFeePayerNoopSigner,
   SponsorshipError,
   type SponsorshipResponse,
 } from "../sponsorship";
 import {
-  address,
   blockhash,
   lamports,
   generateKeyPairSigner,
@@ -299,123 +296,6 @@ describe("solana-sponsorship-sdk", () => {
 
       // Original should be unchanged
       expect(Object.keys(tx.signatures)).toEqual(originalSignatureKeys);
-    });
-  });
-
-  // =========================================================================
-  // setTransactionMessageSponsorFeePayer
-  // =========================================================================
-  describe("setTransactionMessageSponsorFeePayer", () => {
-    it("fetches fee payer from server and sets it on the message", async () => {
-      mockFetchForRpc({
-        zd_getFeePayer: { feePayer: TEST_FEE_PAYER },
-      });
-
-      const rpc = createSponsorshipRpc({ endpoint: TEST_ENDPOINT });
-      const message = createTransactionMessage({ version: "legacy" });
-
-      const result = await setTransactionMessageSponsorFeePayer(rpc, message);
-
-      expect(result.feePayer).toBe(address(TEST_FEE_PAYER));
-    });
-
-    it("preserves existing message properties (version, instructions)", async () => {
-      mockFetchForRpc({
-        zd_getFeePayer: { feePayer: TEST_FEE_PAYER },
-      });
-
-      const rpc = createSponsorshipRpc({ endpoint: TEST_ENDPOINT });
-      const message = createTransactionMessage({ version: "legacy" });
-
-      const result = await setTransactionMessageSponsorFeePayer(rpc, message);
-
-      expect(result.version).toBe("legacy");
-      expect(result.instructions).toEqual([]);
-    });
-
-    it("does not mutate the original message", async () => {
-      mockFetchForRpc({
-        zd_getFeePayer: { feePayer: TEST_FEE_PAYER },
-      });
-
-      const rpc = createSponsorshipRpc({ endpoint: TEST_ENDPOINT });
-      const message = createTransactionMessage({ version: "legacy" });
-
-      const result = await setTransactionMessageSponsorFeePayer(rpc, message);
-
-      // Original message should not have feePayer
-      expect((message as any).feePayer).toBeUndefined();
-      // Result should be a different reference
-      expect(result).not.toBe(message);
-    });
-  });
-
-  // =========================================================================
-  // setTransactionMessageSponsorFeePayerNoopSigner
-  // =========================================================================
-  describe("setTransactionMessageSponsorFeePayerNoopSigner", () => {
-    it("fetches fee payer and creates a noop signer with correct address", async () => {
-      mockFetchForRpc({
-        zd_getFeePayer: { feePayer: TEST_FEE_PAYER },
-      });
-
-      const rpc = createSponsorshipRpc({ endpoint: TEST_ENDPOINT });
-      const message = createTransactionMessage({ version: "legacy" });
-
-      const result =
-        await setTransactionMessageSponsorFeePayerNoopSigner(rpc, message);
-
-      // feePayer is set to the address
-      expect(result.feePayer).toBe(address(TEST_FEE_PAYER));
-      // feePayerSigner is set and has the correct address
-      expect(result.feePayerSigner).toBeDefined();
-      expect(result.feePayerSigner.address).toBe(address(TEST_FEE_PAYER));
-    });
-
-    it("noop signer has signMessages and signTransactions methods", async () => {
-      mockFetchForRpc({
-        zd_getFeePayer: { feePayer: TEST_FEE_PAYER },
-      });
-
-      const rpc = createSponsorshipRpc({ endpoint: TEST_ENDPOINT });
-      const message = createTransactionMessage({ version: "legacy" });
-
-      const result =
-        await setTransactionMessageSponsorFeePayerNoopSigner(rpc, message);
-
-      expect(typeof result.feePayerSigner.signMessages).toBe("function");
-      expect(typeof result.feePayerSigner.signTransactions).toBe("function");
-    });
-
-    it("preserves existing message properties", async () => {
-      mockFetchForRpc({
-        zd_getFeePayer: { feePayer: TEST_FEE_PAYER },
-      });
-
-      const rpc = createSponsorshipRpc({ endpoint: TEST_ENDPOINT });
-      const message = createTransactionMessage({ version: "legacy" });
-
-      const result =
-        await setTransactionMessageSponsorFeePayerNoopSigner(rpc, message);
-
-      expect(result.version).toBe("legacy");
-      expect(result.instructions).toEqual([]);
-    });
-
-    it("does not mutate the original message", async () => {
-      mockFetchForRpc({
-        zd_getFeePayer: { feePayer: TEST_FEE_PAYER },
-      });
-
-      const rpc = createSponsorshipRpc({ endpoint: TEST_ENDPOINT });
-      const message = createTransactionMessage({ version: "legacy" });
-
-      const result =
-        await setTransactionMessageSponsorFeePayerNoopSigner(rpc, message);
-
-      expect((message as any).feePayer).toBeUndefined();
-      expect((message as any).feePayerSigner).toBeUndefined();
-      expect(result).not.toBe(message);
     });
   });
 

@@ -448,7 +448,7 @@ describe("account.send (session)", () => {
   });
 
   it("routes signWith.kind='ed25519' through the matching normal Ed25519 role", async () => {
-    setupHappyPath();
+    const { calls } = setupHappyPath();
     const client = makeClient();
     const ed25519Signer = await generateKeyPairSigner();
     returnedSignInstructions = [signerInstruction(ed25519Signer.address)];
@@ -483,6 +483,7 @@ describe("account.send (session)", () => {
     ];
     expect(roleId).toBe(11);
     expect(result.signature).toBe(TEST_SIGNATURE);
+    expect(calls.some((c) => c.method === "getSlot")).toBe(false);
   });
 
   it("throws when no normal Ed25519 role matches", async () => {

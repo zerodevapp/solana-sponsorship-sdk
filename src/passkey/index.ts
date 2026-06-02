@@ -1,7 +1,6 @@
 export type {
   BuildCreatePasskeyWalletTxParams,
   BuildCreatePasskeyWalletTxResult,
-  BuildPasskeySignedTransactionParams,
   CreatePasskeyWalletParams,
   CreatePasskeyWalletWithSessionParams,
   CreatePasskeyWalletWithSessionResult,
@@ -25,9 +24,6 @@ export {
 export {
   passkeySignerToSigningFn,
 } from "./signing-fn.js";
-export {
-  buildPasskeySignedTransaction,
-} from "./sign.js";
 export {
   createPasskeyWalletWithSession,
   createSessionKey,

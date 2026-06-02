@@ -1,19 +1,13 @@
 import {
   address,
   addSignersToTransactionMessage,
-  appendTransactionMessageInstructions,
   type Base64EncodedWireTransaction,
-  blockhash,
-  createNoopSigner,
-  createTransactionMessage,
   getBase64Decoder,
   getBase64Encoder,
   getBase64EncodedWireTransaction,
   type IInstruction,
   type KeyPairSigner,
   type Rpc,
-  setTransactionMessageFeePayerSigner,
-  setTransactionMessageLifetimeUsingBlockhash,
   type SolanaRpcApi,
   partiallySignTransactionMessageWithSigners,
 } from "@solana/kit";
@@ -32,6 +26,7 @@ import type {
   SponsorshipResponse,
   SponsorshipRpc,
 } from "../sponsorship.js";
+import { buildSponsoredTransactionMessage } from "../transaction-message.js";
 
 export type SponsorAndSendParams = {
   instructions: IInstruction[];
@@ -78,23 +73,11 @@ export async function sponsorAndSend(
     solanaRpc.getLatestBlockhash({ commitment: "finalized" }).send(),
   ]);
 
-  const feePayerSigner = createNoopSigner(address(feePayerAddr));
-  const baseMessage = createTransactionMessage({ version: 0 });
-  const withFeePayer = setTransactionMessageFeePayerSigner(
-    feePayerSigner,
-    baseMessage,
-  );
-  const withInstructions = appendTransactionMessageInstructions(
+  const withLifetime = buildSponsoredTransactionMessage({
+    feePayer: address(feePayerAddr),
     instructions,
-    withFeePayer,
-  );
-  const withLifetime = setTransactionMessageLifetimeUsingBlockhash(
-    {
-      blockhash: blockhash(latestBlockhash.value.blockhash),
-      lastValidBlockHeight: latestBlockhash.value.lastValidBlockHeight,
-    },
-    withInstructions,
-  );
+    latestBlockhash: latestBlockhash.value,
+  });
 
   // Attach explicit signers to matching account-metas before partial signing.
   const withSigners =
