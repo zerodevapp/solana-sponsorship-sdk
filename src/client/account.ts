@@ -79,28 +79,42 @@ export interface PasskeyAccount {
    *
    * `undefined` when the account was created via
    * `client.passkey.createAccount({confirm: false})` and no sponsor/send
-   * method has yet triggered the lazy attach. Call `account.ready()` (or
-   * any `send`/`transferSol`/`createSession`/`exportSession`/`importSession`
-   * method) to populate it.
+   * method has yet triggered the lazy attach. It is lazily resolved on the
+   * first call to `account.ready()`, `account.send()`, or
+   * `account.transferSol()`. `account.createSession()`,
+   * `account.exportSession()`, and `account.importSession()` do not require
+   * `depositAddress` and do not trigger resolution.
    */
   readonly depositAddress: Address | undefined;
   readonly credentialId: Uint8Array;
   readonly publicKeyBytes: Uint8Array;
   /**
-   * Force the lazy `fetchSwig` to resolve so subsequent reads of
-   * `depositAddress` are populated. A no-op on an eagerly-attached
-   * account. Useful when the caller passed `confirm: false` to
-   * `createAccount` and wants to surface the inner address as soon as
-   * the wallet PDA is visible on-chain.
+   * Returns the resolved `depositAddress`. Triggers a `fetchSwig` if not
+   * yet resolved (after a `confirm: false` `createAccount`); otherwise
+   * returns the cached value with no RPC. Useful when the caller passed
+   * `confirm: false` to `createAccount` and wants to surface the inner
+   * address as soon as the wallet PDA is visible on-chain.
    */
   ready(): Promise<{ depositAddress: Address }>;
   /**
    * Send SOL from this account's `depositAddress` to `to`. Wraps the
    * system-program transfer in the swig sign CPI and broadcasts through
-   * the sponsor. Single-call convenience for the dominant use case —
-   * for multi-instruction sends, build the inner ix with the exported
-   * `getSwigTransferSolInstruction({ from: account.depositAddress, ... })`
-   * helper and pass it through `account.send({...})` directly.
+   * the sponsor. Single-call convenience for the dominant use case.
+   *
+   * Multi-instruction sends: call `await account.ready()` first to resolve
+   * `depositAddress`, then `getSwigTransferSolInstruction({ from:
+   * depositAddress, ... })`. Example:
+   *
+   * ```ts
+   * const { depositAddress } = await account.ready();
+   * await account.send({
+   *   signWith: session,
+   *   instructions: [
+   *     getSwigTransferSolInstruction({ from: depositAddress, to, lamports }),
+   *     someOtherInnerIx,
+   *   ],
+   * });
+   * ```
    */
   transferSol(params: {
     to: Address;
@@ -185,12 +199,29 @@ function buildPasskeyAccount(params: BuildPasskeyAccountParams): PasskeyAccount 
   let resolvedDepositAddress: Address | undefined = initialDepositAddress;
   let pendingResolution: Promise<Address> | null = null;
 
-  const resolveDepositAddress = async (): Promise<Address> => {
+  /**
+   * Resolve `depositAddress`, populating the lazy cache on first call.
+   *
+   * When `swig` is supplied, derive from it and skip the `fetchSwig`
+   * round-trip — used by `send()` to seed the cache as a side-effect of
+   * its own already-fresh `fetchSwig`, so a lazy `transferSol` doesn't
+   * pay two RPC round-trips.
+   *
+   * Concurrent calls during the no-swig path are coalesced via
+   * `pendingResolution` so `Promise.all([account.ready(), account.ready()])`
+   * issues exactly one `fetchSwig`.
+   */
+  const resolveDepositAddress = async (swig?: Swig): Promise<Address> => {
     if (resolvedDepositAddress !== undefined) return resolvedDepositAddress;
+    if (swig) {
+      const addr = await getSwigWalletAddress(swig);
+      resolvedDepositAddress = addr;
+      return addr;
+    }
     if (pendingResolution) return pendingResolution;
     pendingResolution = (async () => {
-      const swig = await fetchSwig(client.solanaRpc, walletAddress);
-      const addr = await getSwigWalletAddress(swig);
+      const fetched = await fetchSwig(client.solanaRpc, walletAddress);
+      const addr = await getSwigWalletAddress(fetched);
       resolvedDepositAddress = addr;
       return addr;
     })();
@@ -213,11 +244,17 @@ function buildPasskeyAccount(params: BuildPasskeyAccountParams): PasskeyAccount 
     );
   };
 
-  const send = async ({
-    signWith,
-    instructions,
-    confirm,
-  }: AccountSendParams): Promise<AccountSendResult> => {
+  /**
+   * Internal — takes a pre-fetched `Swig` so callers that already had to
+   * fetch (notably `transferSol`, which needs `depositAddress` to build
+   * the inner ix) don't issue a second `fetchSwig` round-trip. Also seeds
+   * the lazy `depositAddress` cache off the supplied swig.
+   */
+  const sendWithSwig = async (
+    { signWith, instructions, confirm }: AccountSendParams,
+    currentSwig: Swig,
+    feePayer: Address,
+  ): Promise<AccountSendResult> => {
     // Resolve passkey signer at the public boundary so the inner
     // signing layer keeps its `signer: PasskeySigner` invariant.
     const resolvedSignWith: ResolvedSignWith =
@@ -230,16 +267,10 @@ function buildPasskeyAccount(params: BuildPasskeyAccountParams): PasskeyAccount 
           }
         : signWith;
 
-    const [currentSwig, feePayer] = await Promise.all([
-      fetchSwig(client.solanaRpc, walletAddress),
-      client.getFeePayer(),
-    ]);
-    // Populate the lazy cache as a side effect of the read we already
-    // had to do — keeps `account.depositAddress` consistent without a
-    // second RPC round-trip.
-    if (resolvedDepositAddress === undefined) {
-      resolvedDepositAddress = await getSwigWalletAddress(currentSwig);
-    }
+    // Seed the lazy `depositAddress` cache off the swig the caller
+    // already fetched. No-op when the cache is already populated.
+    await resolveDepositAddress(currentSwig);
+
     const sendPayload = await buildAccountSendPayload({
       signWith: resolvedSignWith,
       instructions,
@@ -260,6 +291,14 @@ function buildPasskeyAccount(params: BuildPasskeyAccountParams): PasskeyAccount 
     });
   };
 
+  const send = async (params: AccountSendParams): Promise<AccountSendResult> => {
+    const [currentSwig, feePayer] = await Promise.all([
+      fetchSwig(client.solanaRpc, walletAddress),
+      client.getFeePayer(),
+    ]);
+    return sendWithSwig(params, currentSwig, feePayer);
+  };
+
   return {
     address: walletAddress,
     get depositAddress() {
@@ -273,14 +312,26 @@ function buildPasskeyAccount(params: BuildPasskeyAccountParams): PasskeyAccount 
     },
     send,
     async transferSol({ to, lamports, signWith, confirm }) {
-      const from = await resolveDepositAddress();
-      return send({
-        signWith,
-        instructions: [
-          getSwigTransferSolInstruction({ from, to, lamports }),
-        ],
-        confirm,
-      });
+      // Fetch swig + fee payer once and thread both through `sendWithSwig`.
+      // Without this, a lazy `transferSol` (post `confirm:false`) would
+      // pay two `fetchSwig` round-trips: one to derive `from`, one inside
+      // `send` for role selection.
+      const [currentSwig, feePayer] = await Promise.all([
+        fetchSwig(client.solanaRpc, walletAddress),
+        client.getFeePayer(),
+      ]);
+      const from = await resolveDepositAddress(currentSwig);
+      return sendWithSwig(
+        {
+          signWith,
+          instructions: [
+            getSwigTransferSolInstruction({ from, to, lamports }),
+          ],
+          confirm,
+        },
+        currentSwig,
+        feePayer,
+      );
     },
     createSession({ durationSlots, passkeySigner }) {
       return createSessionInternal({

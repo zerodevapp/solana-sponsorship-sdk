@@ -1,3 +1,5 @@
+import type { Address } from "@solana/kit";
+
 export class SessionExpiredError extends Error {
   readonly name = "SessionExpiredError";
 
@@ -58,7 +60,7 @@ export class WalletConfirmationError extends Error {
   readonly name = "WalletConfirmationError";
 
   constructor(
-    readonly walletAddress: string,
+    readonly walletAddress: Address,
     readonly signature: string,
     readonly kind: "failed" | "timeout",
     message: string,

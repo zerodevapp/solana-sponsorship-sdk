@@ -47,10 +47,13 @@ export type CreateAccountParams = {
    *
    * Pass `false` to skip confirmation AND defer the post-broadcast
    * `fetchSwig`. The returned `account.depositAddress` is `undefined`
-   * until the caller invokes any of `ready()`, `send`, `transferSol`,
-   * `createSession`, `exportSession`, or `importSession` — those methods
-   * lazy-attach on first call so a `confirm: false` opt-out never races
-   * `fetchSwig` into a 404 against the freshly-broadcast PDA.
+   * until the caller invokes `account.ready()`, `account.send()`, or
+   * `account.transferSol()` — those are the methods that lazy-attach on
+   * first call so a `confirm: false` opt-out never races `fetchSwig` into
+   * a 404 against the freshly-broadcast PDA.
+   * `account.createSession()`, `account.exportSession()`, and
+   * `account.importSession()` do not require `depositAddress` and do not
+   * trigger resolution.
    *
    * On confirmation failure or timeout a `WalletConfirmationError` is
    * thrown carrying the wallet `signature` + intended `walletAddress` so
@@ -335,14 +338,14 @@ export function createPasskeyNamespace(
           return {
             kind: "wallet_failed",
             walletSignature: e.signature,
-            walletAddress: e.walletAddress as Address,
+            walletAddress: e.walletAddress,
             walletError: e,
           };
         }
         let attached: PasskeyAccount | undefined;
         try {
           attached = await attachAccountByAddress({
-            walletAddress: e.walletAddress as Address,
+            walletAddress: e.walletAddress,
             credential: params.credential,
           });
         } catch {

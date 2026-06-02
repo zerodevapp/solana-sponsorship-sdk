@@ -27,6 +27,11 @@ let stubRolesForAttach: Array<{ id: number; isSessionBased: () => boolean }> = [
 ];
 let sessionShouldFail = false;
 let sessionInstructionCalls = 0;
+let fetchSwigCalls = 0;
+// When true, `findRoleBySessionKey` returns a stub role so session-signed
+// `account.send` / `account.transferSol` can complete past role selection
+// (used by lazy-attach tests that don't care about the full send path).
+let resolveSessionRole = false;
 
 mock.module("@swig-wallet/kit", () => {
   const stubBuilder = {
@@ -62,11 +67,15 @@ mock.module("@swig-wallet/kit", () => {
       bytes.set(id.subarray(0, 32));
       return getAddressDecoder().decode(bytes);
     },
-    fetchSwig: async () => ({
-      findRolesByAuthorityAddress: () => stubRolesForAttach,
-      findRoleBySessionKey: () => null,
-      findRolesByEd25519SignerPk: () => [],
-    }),
+    fetchSwig: async () => {
+      fetchSwigCalls++;
+      return {
+        findRolesByAuthorityAddress: () => stubRolesForAttach,
+        findRoleBySessionKey: () =>
+          resolveSessionRole ? { id: 0, isSessionBased: () => true } : null,
+        findRolesByEd25519SignerPk: () => [],
+      };
+    },
     getSwigWalletAddress: async () => DEPOSIT_ADDR,
     getCreateSessionInstructions: async () => {
       sessionInstructionCalls++;
@@ -81,7 +90,16 @@ mock.module("@swig-wallet/kit", () => {
         },
       ];
     },
-    getSignInstructions: async () => [],
+    // Returns a single swig-program CPI with no extra signers — enough for
+    // the lazy-attach tests that drive `account.send` / `account.transferSol`
+    // past role selection and into `sponsorAndSend`.
+    getSignInstructions: async () => [
+      {
+        programAddress: SWIG_PROGRAM,
+        accounts: [],
+        data: new Uint8Array([0xfe]),
+      },
+    ],
   };
 });
 
@@ -231,6 +249,8 @@ function resetCounters() {
   lastWithCreateArgs = null;
   sessionShouldFail = false;
   sessionInstructionCalls = 0;
+  fetchSwigCalls = 0;
+  resolveSessionRole = false;
   stubRolesForAttach = [
     { id: 0, isSessionBased: () => true },
     { id: 1, isSessionBased: () => false },
@@ -470,6 +490,91 @@ describe("client.passkey.createAccount", () => {
     // Second call must be memoized — no re-fetch.
     const second = await account.ready();
     expect(second.depositAddress).toBe(depositAddress);
+  });
+
+  it("confirm: false — account.send populates depositAddress without an explicit ready() call", async () => {
+    setupHappyPath();
+    resolveSessionRole = true;
+    const client = makeClient();
+    const pub = testPasskeyKeypair().publicKey;
+
+    const { account } = await client.passkey.createAccount({
+      credential: {
+        credentialId: new Uint8Array([2]),
+        publicKeyBytes: pub,
+        rpId: "t",
+      },
+      confirm: false,
+    });
+    expect(account.depositAddress).toBeUndefined();
+
+    // Drive a session-signed send. The send-path `fetchSwig` seeds the
+    // lazy `depositAddress` cache as a side-effect — no separate
+    // `account.ready()` call needed.
+    const session = {
+      signer: await generateKeyPairSigner(),
+      expiresAtSlot: 1_000_000n,
+    };
+    const fetchSwigCountBefore = fetchSwigCalls;
+    await account.send({ signWith: session, instructions: [] });
+    expect(account.depositAddress).toBeDefined();
+    // Exactly one fetchSwig — no extra round-trip to derive `depositAddress`.
+    expect(fetchSwigCalls - fetchSwigCountBefore).toBe(1);
+  });
+
+  it("confirm: false — account.transferSol populates depositAddress with exactly one fetchSwig", async () => {
+    setupHappyPath();
+    resolveSessionRole = true;
+    const client = makeClient();
+    const pub = testPasskeyKeypair().publicKey;
+
+    const { account } = await client.passkey.createAccount({
+      credential: {
+        credentialId: new Uint8Array([2]),
+        publicKeyBytes: pub,
+        rpId: "t",
+      },
+      confirm: false,
+    });
+    expect(account.depositAddress).toBeUndefined();
+
+    const session = {
+      signer: await generateKeyPairSigner(),
+      expiresAtSlot: 1_000_000n,
+    };
+    const fetchSwigCountBefore = fetchSwigCalls;
+    await account.transferSol({
+      to: address("So11111111111111111111111111111111111111112"),
+      lamports: 100n,
+      signWith: session,
+    });
+    expect(account.depositAddress).toBeDefined();
+    // transferSol must NOT double-fetch — exactly one `fetchSwig` for both
+    // deriving `from` AND for the role-selection step inside `send`.
+    expect(fetchSwigCalls - fetchSwigCountBefore).toBe(1);
+  });
+
+  it("confirm: false — concurrent ready() calls coalesce to a single fetchSwig", async () => {
+    setupHappyPath();
+    const client = makeClient();
+    const pub = testPasskeyKeypair().publicKey;
+
+    const { account } = await client.passkey.createAccount({
+      credential: {
+        credentialId: new Uint8Array([2]),
+        publicKeyBytes: pub,
+        rpId: "t",
+      },
+      confirm: false,
+    });
+    expect(account.depositAddress).toBeUndefined();
+
+    const fetchSwigCountBefore = fetchSwigCalls;
+    // Promise.all kicks off both ready() calls before either resolves —
+    // the in-flight `pendingResolution` must dedupe them to one round-trip.
+    const [a, b] = await Promise.all([account.ready(), account.ready()]);
+    expect(a.depositAddress).toBe(b.depositAddress);
+    expect(fetchSwigCalls - fetchSwigCountBefore).toBe(1);
   });
 });
 

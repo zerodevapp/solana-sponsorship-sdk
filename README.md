@@ -168,12 +168,19 @@ const result = await client.passkey.createAccountWithSession({
   sessionDurationSlots: 5_000n,   // ~33 min on mainnet (400 ms/slot)
 });
 
-if (result.kind === "session_failed") {
-  // Wallet was created. Retry session via account.createSession.
-  console.warn(result.sessionError);
-  // result.account is usable; sessionError is a SessionBootstrapError.
+if (result.kind === "wallet_failed") {
+  // The wallet creation transaction failed on-chain. The swig PDA does
+  // not exist. result.walletSignature/walletAddress identify the
+  // attempted broadcast; result.walletError carries the chain error.
+  throw result.walletError;
 }
-const { account, session } = result; // narrowed to kind: 'ok'
+if (result.kind === "session_failed") {
+  // The wallet exists but session bootstrap failed. result.account is
+  // usable; retry via account.createSession.
+  console.warn(result.sessionError);
+}
+// result.kind === "ok" — narrow and use account + session.
+const { account, session } = result;
 ```
 
 ### Step 3 — Send session-signed transactions
@@ -238,6 +245,7 @@ const signer = await createSoftwarePasskeySigner({ rpId: "localhost" });
 | --- | --- |
 | `SessionExpiredError` | `currentSlot >= session.expiresAtSlot`. Re-create the session. |
 | `SessionBootstrapError` | Returned by `client.passkey.createAccountWithSession` (kind: 'session_failed') when wallet was created but session creation failed. `result.account` is still valid; retry via `account.createSession`. |
+| `WalletConfirmationError` | Returned by `client.passkey.createAccountWithSession` (kind: 'wallet_failed', via `result.walletError`) when wallet creation confirmation surfaced an on-chain failure. Also thrown by `client.passkey.createAccount` on confirmation failure/timeout. Carries `walletAddress`, `signature`, and `kind: 'failed' \| 'timeout'`. |
 | `WrongAccountError` | Thrown by `account.importSession` when the serialized blob was bound to a different account. |
 | `AttachAccountMismatchError` | Thrown by `client.passkey.attachAccount` when the on-chain swig has no role for the supplied credential. |
 
@@ -272,7 +280,7 @@ Gets the sponsor's fee payer address from the sponsorship server.
 | --- | --- |
 | `createZeroDevSponsorClient(params)` | High-level sponsor client with cached fee-payer lookup, `sponsorAndSend`, and the `client.passkey.*` surface. |
 | `client.passkey.createAccount({credential, authorities?, walletId?})` | Mint a swig wallet with the requested authorities. Default is `['session', 'direct']` — one swig handling both signing paths. |
-| `client.passkey.createAccountWithSession({credential, authorities?, sessionDurationSlots, walletConfirmation?})` | Create the account and its first session in one orchestrated flow. Tagged-union result: `{kind: 'ok' \| 'session_failed', ...}`. |
+| `client.passkey.createAccountWithSession({credential, authorities?, sessionDurationSlots, walletConfirmation?})` | Create the account and its first session in one orchestrated flow. Tagged-union result: `{kind: 'ok' \| 'session_failed' \| 'wallet_failed', ...}`. `wallet_failed` carries `walletError: WalletConfirmationError` with no `account` (the PDA doesn't exist); `session_failed` carries the live `account` so the caller can retry via `account.createSession`. |
 | `client.passkey.attachAccount({walletAddress, credential})` | Rehydrate an existing account after a page reload. Verifies on-chain that the swig has a role for the supplied credential. |
 | `account.createSession({durationSlots, passkeySigner?})` | Delegate a fresh `KeyPairSigner` as a time-bound authority. `passkeySigner` is auto-resolved from the client's internal cache when omitted. |
 | `account.exportSession(session)` / `account.importSession(blob)` | Persist and rehydrate session keys, scoped to this account. |
@@ -282,7 +290,7 @@ Gets the sponsor's fee payer address from the sponsorship server.
 | `computePasskeyChallenge(message)` | SHA-256 of the wire-message preimage used as the WebAuthn challenge. |
 | `extractCompressedP256(cred)` / `coseToCompressedP256(cose)` / `spkiToCompressedP256(spki)` | Pull a 33-byte compressed P-256 pubkey from various input formats. |
 | `MAX_SESSION_SLOTS` | `216_000n` — swig's hard cap on session duration. |
-| `SessionExpiredError`, `SessionBootstrapError`, `WrongAccountError`, `AttachAccountMismatchError` | Typed errors — see [Errors](#errors). |
+| `SessionExpiredError`, `SessionBootstrapError`, `WalletConfirmationError`, `WrongAccountError`, `AttachAccountMismatchError` | Typed errors — see [Errors](#errors). |
 
 Power users who want to compose their own swig-authorized transactions can also import `getSwigTransferSolInstruction` directly — it's the underlying instruction builder that `account.transferSol` wraps.
 
