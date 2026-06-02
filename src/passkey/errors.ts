@@ -70,6 +70,30 @@ export class WalletConfirmationError extends Error {
 }
 
 /**
+ * Thrown by `account.createSession` (and the `session_failed` branch of
+ * `client.passkey.createAccountWithSession`, wrapped in
+ * `SessionBootstrapError`) when the session-creation transaction was
+ * successfully broadcast but its confirmation either timed out or surfaced
+ * an on-chain failure. Carries the session `signature` so callers can
+ * recover (look up the on-chain session, retry confirmation, etc.).
+ *
+ * Distinct from `SessionExpiredError`, which signals the session's slot
+ * window has already passed.
+ */
+export class SessionConfirmationError extends Error {
+  readonly name = "SessionConfirmationError";
+
+  constructor(
+    readonly walletAddress: Address,
+    readonly signature: string,
+    readonly kind: "failed" | "timeout",
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+/**
  * Thrown by `account.importSession` when the supplied blob is not a valid
  * exported session payload (malformed JSON, wrong shape, wrong version).
  * Distinct from `WrongAccountError`, which signals a structurally valid

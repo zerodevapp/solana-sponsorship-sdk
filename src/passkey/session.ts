@@ -14,7 +14,10 @@ import {
   waitForSignatureConfirmation,
 } from "./confirmation.js";
 import { MAX_SESSION_SLOTS } from "./constants.js";
-import { SessionBootstrapError } from "./errors.js";
+import {
+  SessionBootstrapError,
+  SessionConfirmationError,
+} from "./errors.js";
 import { requireSessionPasskeyRoleId } from "./role.js";
 import { passkeySignerToSigningFn } from "./signing-fn.js";
 import type {
@@ -23,6 +26,7 @@ import type {
   CreateSessionKeyParams,
   PasskeySigner,
   SessionKey,
+  SignatureConfirmationOptions,
 } from "./types.js";
 import { createPasskeyWallet } from "./wallet.js";
 
@@ -37,7 +41,21 @@ export type CreateSessionInternalParams = {
   wallet: Address;
   passkeySigner: PasskeySigner;
   durationSlots: bigint;
-  client: Pick<ZeroDevSponsorClient, "sponsorshipRpc" | "solanaRpc" | "getFeePayer">;
+  client: Pick<
+    ZeroDevSponsorClient,
+    "sponsorshipRpc" | "solanaRpc" | "getFeePayer" | "confirm"
+  >;
+  /**
+   * Confirmation level for the session-create broadcast.
+   * - Default: `'confirmed'` — `account.createSession` resolves only after
+   *   the session role is queryable on the supplied `solanaRpc`. Subsequent
+   *   `account.send({signWith: session})` calls won't race the broadcast.
+   * - `false` — skip the confirmation poll entirely; the returned session
+   *   may not yet be usable. The caller is responsible for polling
+   *   `client.confirm(signature, ...)` before any session-signed send.
+   * - Object — passed through to `client.confirm(signature, opts)`.
+   */
+  confirm?: SignatureConfirmationOptions | false;
 };
 
 export async function createSessionInternal(
@@ -52,6 +70,13 @@ export async function createSessionInternal(
     throw new Error(
       `durationSlots (${params.durationSlots}) exceeds max session length (${MAX_SESSION_SLOTS} slots)`,
     );
+  }
+
+  // Validate the confirmation config BEFORE broadcast — an invalid
+  // `maxAttempts: 0` etc. should not cost the caller a sponsored session
+  // create. Mirrors the same gate in `createAccount` / `createAccountWithSession`.
+  if (params.confirm !== false) {
+    resolveSignatureConfirmationOptions(params.confirm);
   }
 
   // extractable: true so the session can be serialized via exportSession
@@ -97,6 +122,30 @@ export async function createSessionInternal(
     transaction,
   );
 
+  // Confirm the session-create broadcast before returning. Without this,
+  // a caller doing `const {session} = await account.createSession(...);
+  // await account.send({signWith: session, ...})` races the broadcast and
+  // the inner-send `findRoleBySessionKey` returns null.
+  if (params.confirm !== false) {
+    const confirmation = await params.client.confirm(signature, params.confirm);
+    if (confirmation.kind === "failed") {
+      throw new SessionConfirmationError(
+        params.wallet,
+        signature,
+        "failed",
+        `session creation transaction failed on-chain: ${confirmation.message}`,
+      );
+    }
+    if (confirmation.kind === "timeout") {
+      throw new SessionConfirmationError(
+        params.wallet,
+        signature,
+        "timeout",
+        `session creation confirmation did not complete: ${confirmation.message}`,
+      );
+    }
+  }
+
   return {
     session: {
       signer: sessionSigner,
@@ -133,6 +182,12 @@ function adaptLegacyClient(
     sponsorshipRpc,
     solanaRpc,
     getFeePayer: () => sponsorshipRpc.getFeePayer().send(),
+    confirm: (signature, options) =>
+      waitForSignatureConfirmation(
+        solanaRpc,
+        signature,
+        resolveSignatureConfirmationOptions(options),
+      ),
   };
 }
 

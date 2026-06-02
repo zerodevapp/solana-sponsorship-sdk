@@ -140,10 +140,18 @@ export interface PasskeyAccount {
    * and `client.passkey.attachAccount`. If the cache has no entry, an
    * actionable error is thrown asking the caller to pass `passkeySigner`
    * explicitly or attach via `client.passkey.attachAccount`.
+   *
+   * `confirm` defaults to `'confirmed'` — the returned session is
+   * guaranteed queryable on-chain so the next `account.send({signWith:
+   * session, ...})` won't race the broadcast. Pass `confirm: false` to skip
+   * the confirmation poll; the caller then takes responsibility for
+   * confirming the returned `signature` before use. Throws
+   * `SessionConfirmationError` on confirmation failure / timeout.
    */
   createSession(params: {
     durationSlots: bigint;
     passkeySigner?: PasskeySigner;
+    confirm?: SignatureConfirmationOptions | false;
   }): Promise<{ session: SessionKey; signature: string }>;
   /**
    * Serialize `session` as a JSON string bound to this account's wallet
@@ -333,12 +341,13 @@ function buildPasskeyAccount(params: BuildPasskeyAccountParams): PasskeyAccount 
         feePayer,
       );
     },
-    createSession({ durationSlots, passkeySigner }) {
+    createSession({ durationSlots, passkeySigner, confirm }) {
       return createSessionInternal({
         wallet: walletAddress,
         passkeySigner: resolvePasskeySigner(passkeySigner, "account.createSession"),
         durationSlots,
         client,
+        confirm,
       });
     },
     exportSession(session) {

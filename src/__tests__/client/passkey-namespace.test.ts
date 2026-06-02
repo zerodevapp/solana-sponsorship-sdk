@@ -612,6 +612,38 @@ describe("client.passkey.attachAccount", () => {
     ).rejects.toBeInstanceOf(AttachAccountMismatchError);
   });
 
+  it("does NOT poison the signer cache when attach fails with AttachAccountMismatchError", async () => {
+    setupHappyPath();
+    stubRolesForAttach = [];
+    const client = makeClient();
+    const cache = (client.passkey as any)._signerCache as Map<string, unknown>;
+    const pub = testPasskeyKeypair().publicKey;
+    const credentialId = new Uint8Array([42]);
+
+    await expect(
+      client.passkey.attachAccount({
+        walletAddress: address("So11111111111111111111111111111111111111112"),
+        credential: { credentialId, publicKeyBytes: pub, rpId: "t" },
+      }),
+    ).rejects.toBeInstanceOf(AttachAccountMismatchError);
+
+    // The failed attach must not have committed the signer — otherwise a
+    // retry with the correct walletAddress (or a swap to a different
+    // credential reusing the same Uint8Array buffer) would be permanently
+    // poisoned client-side.
+    expect(cache.size).toBe(0);
+
+    // Recover: enable the role mock and retry the attach with the same
+    // credential — must succeed (cache wasn't poisoned).
+    stubRolesForAttach = [{ id: 0, isSessionBased: () => true }];
+    const account = await client.passkey.attachAccount({
+      walletAddress: address("So11111111111111111111111111111111111111112"),
+      credential: { credentialId, publicKeyBytes: pub, rpId: "t" },
+    });
+    expect(account.address).toBeDefined();
+    expect(cache.size).toBe(1);
+  });
+
   it("primes the signer cache so account.createSession resolves without explicit passkeySigner", async () => {
     setupHappyPath();
     const client = makeClient();

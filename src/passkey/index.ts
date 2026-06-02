@@ -10,6 +10,7 @@ export { MAX_SESSION_SLOTS } from "./constants.js";
 export {
   SessionBootstrapError,
   SessionExpiredError,
+  SessionConfirmationError,
   WrongAccountError,
   AttachAccountMismatchError,
   WalletConfirmationError,

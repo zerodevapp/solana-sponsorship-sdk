@@ -134,6 +134,26 @@ function setupHappyPath(opts: { currentSlot?: number } = {}) {
           JSON.stringify({ jsonrpc: "2.0", id: body.id, result: currentSlot }),
         );
       }
+      if (body.method === "getSignatureStatuses") {
+        // Mock instant `confirmed` so account.createSession's new
+        // confirmation gate returns immediately.
+        return new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: {
+              context: { slot: currentSlot },
+              value: [
+                {
+                  confirmationStatus: "confirmed",
+                  err: null,
+                  slot: currentSlot,
+                },
+              ],
+            },
+          }),
+        );
+      }
       return new Response(
         JSON.stringify({
           jsonrpc: "2.0",
@@ -240,5 +260,201 @@ describe("account.createSession", () => {
     expect(result.signature).toBe(TEST_SIGNATURE);
     expect(typeof result.session.signer.address).toBe("string");
     expect(result.session.expiresAtSlot).toBe(1_500n);
+  });
+
+  it("confirms the session-create broadcast before returning (no race for the next account.send)", async () => {
+    // Status mock returns null (still pending) on the first poll, then
+    // confirmed — the createSession promise should not resolve until the
+    // confirmation poll observes 'confirmed'.
+    let statusPollCount = 0;
+    const fetchMock = mock(
+      async (_url: RequestInfo | URL, init?: RequestInit) => {
+        const body = JSON.parse((init?.body as string) || "{}");
+        if (body.method === "zd_getFeePayer") {
+          return new Response(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: body.id,
+              result: { feePayer: TEST_FEE_PAYER },
+            }),
+          );
+        }
+        if (body.method === "zd_sponsorSolanaTransaction") {
+          return new Response(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: body.id,
+              result: {
+                signature: TEST_SIGNATURE,
+                feePayer: TEST_FEE_PAYER,
+                fee: 5000,
+                message: "encodedWireTx",
+              },
+            }),
+          );
+        }
+        if (body.method === "getLatestBlockhash") {
+          return new Response(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: body.id,
+              result: {
+                context: { slot: 500 },
+                value: { blockhash: TEST_BLOCKHASH, lastValidBlockHeight: 100 },
+              },
+            }),
+          );
+        }
+        if (body.method === "getSlot") {
+          return new Response(
+            JSON.stringify({ jsonrpc: "2.0", id: body.id, result: 500 }),
+          );
+        }
+        if (body.method === "getSignatureStatuses") {
+          statusPollCount++;
+          const status =
+            statusPollCount === 1
+              ? null
+              : { confirmationStatus: "confirmed", err: null, slot: 500 };
+          return new Response(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: body.id,
+              result: { context: { slot: 500 }, value: [status] },
+            }),
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: body.id,
+            error: { code: -32601, message: `Method not found: ${body.method}` },
+          }),
+        );
+      },
+    );
+    globalThis.fetch = fetchMock as typeof fetch;
+
+    const client = makeClient();
+    const pub = testPasskeyKeypair().publicKey;
+    const account = await attachAccount({
+      wallet: makeWallet(pub),
+      client,
+    });
+    const passkeySigner = makePasskeySigner(pub);
+
+    await account.createSession({
+      durationSlots: 1_000n,
+      passkeySigner,
+      confirm: { intervalMs: 0, maxAttempts: 5 },
+    });
+    expect(statusPollCount).toBeGreaterThanOrEqual(2);
+  });
+
+  it("throws SessionConfirmationError on confirmation timeout (kind: 'timeout')", async () => {
+    const fetchMock = mock(
+      async (_url: RequestInfo | URL, init?: RequestInit) => {
+        const body = JSON.parse((init?.body as string) || "{}");
+        if (body.method === "zd_getFeePayer") {
+          return new Response(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: body.id,
+              result: { feePayer: TEST_FEE_PAYER },
+            }),
+          );
+        }
+        if (body.method === "zd_sponsorSolanaTransaction") {
+          return new Response(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: body.id,
+              result: {
+                signature: TEST_SIGNATURE,
+                feePayer: TEST_FEE_PAYER,
+                fee: 5000,
+                message: "encodedWireTx",
+              },
+            }),
+          );
+        }
+        if (body.method === "getLatestBlockhash") {
+          return new Response(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: body.id,
+              result: {
+                context: { slot: 500 },
+                value: { blockhash: TEST_BLOCKHASH, lastValidBlockHeight: 100 },
+              },
+            }),
+          );
+        }
+        if (body.method === "getSlot") {
+          return new Response(
+            JSON.stringify({ jsonrpc: "2.0", id: body.id, result: 500 }),
+          );
+        }
+        if (body.method === "getSignatureStatuses") {
+          // Always pending → exhausts maxAttempts → timeout.
+          return new Response(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: body.id,
+              result: { context: { slot: 500 }, value: [null] },
+            }),
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: body.id,
+            error: { code: -32601, message: `Method not found: ${body.method}` },
+          }),
+        );
+      },
+    );
+    globalThis.fetch = fetchMock as typeof fetch;
+
+    const client = makeClient();
+    const pub = testPasskeyKeypair().publicKey;
+    const account = await attachAccount({
+      wallet: makeWallet(pub),
+      client,
+    });
+    const passkeySigner = makePasskeySigner(pub);
+
+    await expect(
+      account.createSession({
+        durationSlots: 1_000n,
+        passkeySigner,
+        confirm: { intervalMs: 0, maxAttempts: 2 },
+      }),
+    ).rejects.toMatchObject({
+      name: "SessionConfirmationError",
+      kind: "timeout",
+      signature: TEST_SIGNATURE,
+    });
+  });
+
+  it("opts out of confirmation when confirm: false (no getSignatureStatuses call)", async () => {
+    const { calls } = setupHappyPath({ currentSlot: 500 });
+    const client = makeClient();
+    const pub = testPasskeyKeypair().publicKey;
+    const account = await attachAccount({
+      wallet: makeWallet(pub),
+      client,
+    });
+    const passkeySigner = makePasskeySigner(pub);
+
+    await account.createSession({
+      durationSlots: 1_000n,
+      passkeySigner,
+      confirm: false,
+    });
+    const statusCalls = calls.filter(
+      (c) => c.method === "getSignatureStatuses",
+    );
+    expect(statusCalls.length).toBe(0);
   });
 });

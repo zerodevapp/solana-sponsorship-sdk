@@ -78,6 +78,17 @@ export type CreateAccountWithSessionParams = {
   sessionDurationSlots: bigint;
   walletConfirmation?: SignatureConfirmationOptions;
   /**
+   * Confirmation gate for the session-create broadcast. Defaults to
+   * `'confirmed'` so the returned `session` is guaranteed queryable
+   * on-chain — subsequent `account.send({signWith: session, ...})` calls
+   * won't race the session-create broadcast. Pass `false` to skip the
+   * confirmation poll; caller takes responsibility for confirming
+   * `result.sessionSignature` before use. Session-confirmation failures
+   * surface as a `kind: 'session_failed'` result (the wallet is still
+   * usable; the caller can retry via `account.createSession`).
+   */
+  sessionConfirmation?: SignatureConfirmationOptions | false;
+  /**
    * Optional deterministic walletId (32 bytes). Forwarded to
    * `createAccount`; defaults to a fresh random 32-byte value.
    */
@@ -142,22 +153,38 @@ export function createPasskeyNamespace(
   const signerLookup = (credentialId: Uint8Array): PasskeySigner | undefined =>
     signerCache.get(hexCredentialId(credentialId));
 
-  function cacheSigner(credential: Credential): PasskeySigner {
+  /**
+   * Read-only mismatch check. Throws `CredentialMismatchError` when the
+   * cache already holds an entry for `credentialId` with a different
+   * `rpId` or `publicKeyBytes`. Does NOT write to the cache — call this
+   * BEFORE any side-effecting work (sponsored broadcast, `fetchSwig`,
+   * role validation) and commit via `cacheSigner` ONLY after the rest of
+   * the flow succeeds. Splitting prevents a failed attach attempt from
+   * poisoning the cache with a signer whose credential never validated.
+   */
+  function validateSignerCache(credential: Credential): void {
     const key = hexCredentialId(credential.credentialId);
     const existing = signerCache.get(key);
-    if (existing) {
-      // Defensive integrity check — the cache is keyed by credentialId only,
-      // but `rpId` and `publicKeyBytes` are bound into the cached signer.
-      // A mismatch on either signals a programming bug or a corrupted
-      // session and must fail loudly, not silently reuse the wrong signer.
-      if (existing.rpId !== credential.rpId) {
-        throw new CredentialMismatchError(key, "rpId");
-      }
-      if (!bytesEqual(existing.publicKeyBytes, credential.publicKeyBytes)) {
-        throw new CredentialMismatchError(key, "publicKeyBytes");
-      }
-      return existing;
+    if (!existing) return;
+    if (existing.rpId !== credential.rpId) {
+      throw new CredentialMismatchError(key, "rpId");
     }
+    if (!bytesEqual(existing.publicKeyBytes, credential.publicKeyBytes)) {
+      throw new CredentialMismatchError(key, "publicKeyBytes");
+    }
+  }
+
+  /**
+   * Commit a signer to the cache. Re-runs the mismatch check (idempotent
+   * with `validateSignerCache`) so this remains a safe single-call API
+   * for paths that don't pre-validate. Returns the cached signer (existing
+   * or newly built).
+   */
+  function cacheSigner(credential: Credential): PasskeySigner {
+    validateSignerCache(credential);
+    const key = hexCredentialId(credential.credentialId);
+    const existing = signerCache.get(key);
+    if (existing) return existing;
     const signer = createBrowserPasskeySigner(credential);
     signerCache.set(key, signer);
     return signer;
@@ -176,12 +203,13 @@ export function createPasskeyNamespace(
       );
     }
 
-    // Prime the signer cache (and run the rpId/publicKeyBytes mismatch
-    // check) BEFORE any network side-effect so a `CredentialMismatchError`
-    // never costs the caller a sponsored swig broadcast that gets dropped
-    // on the floor. Doubles as the cache-prime so `account.createSession`
-    // (no explicit passkeySigner) resolves via the namespace lookup.
-    cacheSigner(params.credential);
+    // Validate the signer cache BEFORE any network side-effect so a
+    // `CredentialMismatchError` never costs the caller a sponsored swig
+    // broadcast. The actual cache COMMIT is deferred to the bottom of
+    // this function so a downstream failure (sponsor reject, confirmation
+    // failure, attach failure) doesn't poison the cache with a signer for
+    // a credential that ultimately didn't produce a working account.
+    validateSignerCache(params.credential);
 
     // Validate confirmation options *before* any network side-effect so
     // an invalid `confirm` config never costs the caller a sponsored tx.
@@ -238,16 +266,25 @@ export function createPasskeyNamespace(
       confirmSettings === null
         ? attachAccountLazy({ wallet, client, signerLookup })
         : await attachAccount({ wallet, client, signerLookup });
+
+    // Commit the signer to the cache only AFTER the account is built and
+    // attach succeeded — keeps the cache from holding entries for
+    // credentials whose creation flow ultimately failed.
+    cacheSigner(params.credential);
+
     return { account, signature };
   }
 
   async function attachAccountByAddress(
     params: AttachAccountByAddressParams,
   ): Promise<PasskeyAccount> {
-    // Run the cache mismatch check BEFORE any RPC so a stale credential
+    // Validate the cache (read-only) BEFORE any RPC so a stale credential
     // never costs the caller a `fetchSwig` round-trip — symmetric with
-    // `createAccount`, where the check moves before the sponsored broadcast.
-    cacheSigner(params.credential);
+    // `createAccount`. The actual cache commit is deferred to AFTER the
+    // role check succeeds so a failed attach (e.g. `AttachAccountMismatchError`
+    // from a wrong walletAddress) doesn't poison the cache with a signer
+    // for a credential that never resolved to a working account.
+    validateSignerCache(params.credential);
     const swig = await fetchSwig(client.solanaRpc, params.walletAddress);
     const roles = swig.findRolesByAuthorityAddress(
       params.credential.publicKeyBytes,
@@ -258,6 +295,8 @@ export function createPasskeyNamespace(
         "no role found for supplied credential.publicKeyBytes",
       );
     }
+    // On-chain validation passed — commit the signer cache.
+    cacheSigner(params.credential);
     // Thread the already-fetched swig through so the inner attachAccount
     // doesn't re-fetch (no wasted RPC round-trip, no TOCTOU window).
     return attachAccount({
@@ -300,11 +339,16 @@ export function createPasskeyNamespace(
 
       // Step 2: session creation. Failures wrap in SessionBootstrapError;
       // the wallet is still good, so the consumer keeps `account` and
-      // can retry via `account.createSession(...)`.
+      // can retry via `account.createSession(...)`. `sessionConfirmation`
+      // is threaded through so the session is confirmed by default — a
+      // returned `kind: 'ok'` guarantees the session role is queryable
+      // on-chain. Session-confirmation failures land in the catch as
+      // `SessionConfirmationError` and surface as `session_failed`.
       try {
         const { session, signature: sessionSignature } =
           await account.createSession({
             durationSlots: params.sessionDurationSlots,
+            confirm: params.sessionConfirmation,
           });
         return {
           kind: "ok",
