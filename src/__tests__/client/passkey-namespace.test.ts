@@ -33,6 +33,7 @@ const swigMock = buildSwigKitMockFactory({
 mock.module("@swig-wallet/kit", swigMock.factory);
 
 import { createZeroDevSponsorClient } from "../../client";
+import { INTERNAL_SIGNER_CACHE } from "../../client/passkey-namespace";
 import { hexCredentialId } from "../../passkey/extract";
 import {
   AttachAccountMismatchError,
@@ -207,7 +208,9 @@ describe("client.passkey.createAccount", () => {
     // credentialId).
     expect(a1.credentialId).toBe(credentialId);
     expect(a2.credentialId).toBe(credentialId);
-    const cache = (client.passkey as unknown as { _signerCache: Map<string, unknown> })._signerCache;
+    const cache = (
+      client.passkey as unknown as { [INTERNAL_SIGNER_CACHE]: Map<string, unknown> }
+    )[INTERNAL_SIGNER_CACHE];
     expect(cache.has(hexCredentialId(credentialId))).toBe(true);
     expect(cache.size).toBe(1);
   });
@@ -424,7 +427,9 @@ describe("client.passkey.attachAccount", () => {
     setupHappyPath();
     setRolesForAttach([]);
     const client = makeClient();
-    const cache = (client.passkey as unknown as { _signerCache: Map<string, unknown> })._signerCache;
+    const cache = (
+      client.passkey as unknown as { [INTERNAL_SIGNER_CACHE]: Map<string, unknown> }
+    )[INTERNAL_SIGNER_CACHE];
     const pub = testPasskeyKeypair().publicKey;
     const credentialId = new Uint8Array([42]);
 

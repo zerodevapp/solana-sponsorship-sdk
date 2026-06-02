@@ -1,37 +1,25 @@
 import {
   type Address,
   createKeyPairSignerFromPrivateKeyBytes,
-  type Rpc,
-  type SolanaRpcApi,
 } from "@solana/kit";
 import { fetchSwig, getCreateSessionInstructions } from "@swig-wallet/kit";
 
 import type { ZeroDevSponsorClient } from "../client/index.js";
 import { sponsorTransaction } from "../sponsorship.js";
 import { compileWithSponsor } from "./compile.js";
-import {
-  resolveSignatureConfirmationOptions,
-  waitForSignatureConfirmation,
-} from "./confirmation.js";
+import { resolveSignatureConfirmationOptions } from "./confirmation.js";
 import { MAX_SESSION_SLOTS } from "./constants.js";
-import {
-  SessionBootstrapError,
-  SessionConfirmationError,
-} from "./errors.js";
+import { SessionConfirmationError } from "./errors.js";
 import { requireSessionPasskeyRoleId } from "./role.js";
 import { passkeySignerToSigningFn } from "./signing-fn.js";
 import type {
-  CreatePasskeyWalletWithSessionParams,
-  CreatePasskeyWalletWithSessionResult,
-  CreateSessionKeyParams,
   PasskeySigner,
   SessionKey,
   SignatureConfirmationOptions,
 } from "./types.js";
-import { createPasskeyWallet } from "./wallet.js";
 
 // =========================================================================
-// createSessionInternal — preferred path used by account.createSession.
+// createSessionInternal — the live path used by `account.createSession`.
 // Routes the sponsor fee-payer lookup through `client.getFeePayer()` so the
 // client's TTL cache is honored (callers that warm the cache via other
 // sponsorAndSend calls see zero extra `zd_getFeePayer` round-trips here).
@@ -151,108 +139,4 @@ export async function createSessionInternal(
     },
     signature,
   };
-}
-
-// =========================================================================
-// createSessionKey — compat shim around createSessionInternal.
-// Adapts the older `{ sponsorshipRpc, solanaRpc }` shape used by
-// createPasskeyWalletWithSession and existing tests onto the new internal
-// helper. Slated for removal in Task 11.
-// =========================================================================
-
-export async function createSessionKey(
-  params: CreateSessionKeyParams,
-): Promise<{ session: SessionKey; signature: string }> {
-  const client = adaptLegacyClient(params.sponsorshipRpc, params.solanaRpc);
-  return createSessionInternal({
-    wallet: params.wallet,
-    passkeySigner: params.passkeySigner,
-    durationSlots: params.durationSlots,
-    client,
-  });
-}
-
-function adaptLegacyClient(
-  sponsorshipRpc: CreateSessionKeyParams["sponsorshipRpc"],
-  solanaRpc: Rpc<SolanaRpcApi>,
-): CreateSessionInternalParams["client"] {
-  return {
-    sponsorshipRpc,
-    solanaRpc,
-    getFeePayer: () => sponsorshipRpc.getFeePayer().send(),
-    confirm: (signature, options) =>
-      waitForSignatureConfirmation(
-        solanaRpc,
-        signature,
-        resolveSignatureConfirmationOptions(options),
-      ),
-  };
-}
-
-// =========================================================================
-// createPasskeyWalletWithSession (convenience orchestration)
-// =========================================================================
-
-export async function createPasskeyWalletWithSession(
-  params: CreatePasskeyWalletWithSessionParams,
-): Promise<CreatePasskeyWalletWithSessionResult> {
-  const walletConfirmation = resolveSignatureConfirmationOptions(
-    params.walletConfirmation,
-  );
-
-  // Step 1: wallet creation. Errors here propagate — there's nothing to keep.
-  const { wallet, signature: walletSignature } = await createPasskeyWallet({
-    sponsorshipRpc: params.sponsorshipRpc,
-    solanaRpc: params.solanaRpc,
-    credentialId: params.credentialId,
-    publicKeyBytes: params.publicKeyBytes,
-    walletId: params.walletId,
-  });
-
-  const confirmation = await waitForSignatureConfirmation(
-    params.solanaRpc,
-    walletSignature,
-    walletConfirmation,
-  );
-
-  if (confirmation.kind === "failed") {
-    throw new Error(confirmation.message);
-  }
-  if (confirmation.kind === "timeout") {
-    return {
-      wallet,
-      walletSignature,
-      sessionError: new SessionBootstrapError(
-        `session bootstrap failed: wallet creation confirmation did not complete: ${confirmation.message}`,
-        confirmation,
-      ),
-    };
-  }
-
-  // Step 2: session creation. If this fails the wallet is still good — caller
-  // keeps the wallet and can retry session creation later.
-  try {
-    const sessionResult = await createSessionKey({
-      wallet: wallet.address,
-      passkeySigner: params.passkeySigner,
-      durationSlots: params.sessionDurationSlots,
-      sponsorshipRpc: params.sponsorshipRpc,
-      solanaRpc: params.solanaRpc,
-    });
-    return {
-      wallet,
-      walletSignature,
-      session: sessionResult.session,
-      sessionSignature: sessionResult.signature,
-    };
-  } catch (e) {
-    return {
-      wallet,
-      walletSignature,
-      sessionError: new SessionBootstrapError(
-        `session bootstrap failed: ${e instanceof Error ? e.message : String(e)}`,
-        e,
-      ),
-    };
-  }
 }

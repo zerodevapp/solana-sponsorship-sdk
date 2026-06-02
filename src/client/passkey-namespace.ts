@@ -133,6 +133,17 @@ export type CreateAccountWithSessionResult =
       walletError: WalletConfirmationError;
     };
 
+/**
+ * Internal test seam — the per-credential `PasskeySigner` cache hangs off the
+ * `PasskeyNamespace` under this Symbol. NOT exported from `src/index.ts`,
+ * `src/client/index.ts`, or `src/passkey/index.ts`, so public consumers
+ * can't reach it via autocomplete or the documented surface.
+ *
+ * Tests deep-import this Symbol from `src/client/passkey-namespace.js` and
+ * read the cache via `(client.passkey as any)[INTERNAL_SIGNER_CACHE]`.
+ */
+export const INTERNAL_SIGNER_CACHE = Symbol("zerodev/passkey/signerCache");
+
 export interface PasskeyNamespace {
   createAccount(params: CreateAccountParams): Promise<CreateAccountResult>;
   attachAccount(params: AttachAccountByAddressParams): Promise<PasskeyAccount>;
@@ -140,10 +151,12 @@ export interface PasskeyNamespace {
     params: CreateAccountWithSessionParams,
   ): Promise<CreateAccountWithSessionResult>;
   /**
-   * Internal — exposed for tests so they can verify the per-credential
-   * signer cache is reused across calls.
+   * Internal — keyed by the unexported `INTERNAL_SIGNER_CACHE` Symbol.
+   * Reach for it only from tests via
+   * `(client.passkey as any)[INTERNAL_SIGNER_CACHE]` after importing the
+   * Symbol from this module. Public consumers cannot reach this.
    */
-  readonly _signerCache: Map<string, PasskeySigner>;
+  readonly [INTERNAL_SIGNER_CACHE]: Map<string, PasskeySigner>;
 }
 
 export function createPasskeyNamespace(
@@ -419,6 +432,6 @@ export function createPasskeyNamespace(
     createAccount,
     attachAccount: attachAccountByAddress,
     createAccountWithSession,
-    _signerCache: signerCache,
+    [INTERNAL_SIGNER_CACHE]: signerCache,
   };
 }

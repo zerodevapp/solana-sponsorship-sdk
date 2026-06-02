@@ -6,6 +6,11 @@ import {
 import { fetchSwig, getSwigWalletAddress } from "@swig-wallet/kit";
 import type { Swig } from "@swig-wallet/lib";
 
+import {
+  findAssociatedTokenPda,
+  TOKEN_PROGRAM_ADDRESS,
+} from "@solana-program/token";
+
 import { createSessionInternal } from "../passkey/session.js";
 import type {
   PasskeySigner,
@@ -22,7 +27,11 @@ import {
   exportSession as exportSessionImpl,
   importSession as importSessionImpl,
 } from "./session-persist.js";
-import { getSwigTransferSolInstruction } from "./swig-instructions.js";
+import {
+  getSwigCreateAssociatedTokenIdempotentInstruction,
+  getSwigTransferSolInstruction,
+  getSwigTransferTokenInstruction,
+} from "./swig-instructions.js";
 import type { SponsorAndSendResult } from "./sponsor-and-send.js";
 // Type-only import — erased at compile time, no runtime cycle.
 import type { ZeroDevSponsorClient } from "./index.js";
@@ -114,6 +123,33 @@ export interface PasskeyAccount {
     lamports: bigint;
     signWith: SignWith;
     confirm?: SignatureConfirmationOptions | false;
+  }): Promise<AccountSendResult>;
+  /**
+   * Send SPL tokens from this account's `depositAddress` to `to`. Wraps a
+   * `TransferChecked` (Token program) in the swig sign CPI and broadcasts
+   * through the sponsor. The source token account is the ATA for
+   * `(mint, depositAddress)`; the destination is the ATA for `(mint, to)`.
+   * A `CreateAssociatedTokenIdempotent` is prepended so the destination
+   * ATA is initialized on-demand (no-op when it already exists).
+   *
+   * `decimals` is required and must match the mint — the Token program's
+   * `TransferChecked` instruction enforces this at runtime to guard
+   * against decimal mis-encoding at the boundary. Callers typically know
+   * their token's decimals up front; fetching the mint here would add an
+   * unnecessary RPC round-trip.
+   *
+   * @param tokenProgram - Defaults to the legacy Token program. Pass
+   *   `TOKEN_2022_PROGRAM_ADDRESS` (from `@solana-program/token-2022`)
+   *   for Token-2022 mints.
+   */
+  transferToken(params: {
+    mint: Address;
+    to: Address;
+    amount: bigint;
+    decimals: number;
+    signWith: SignWith;
+    confirm?: SignatureConfirmationOptions | false;
+    tokenProgram?: Address;
   }): Promise<AccountSendResult>;
   /**
    * Wrap raw inner instructions with the swig sign CPI for the supplied
@@ -320,6 +356,66 @@ function buildPasskeyAccount(params: BuildPasskeyAccountParams): PasskeyAccount 
           signWith,
           instructions: [
             getSwigTransferSolInstruction({ from, to, lamports }),
+          ],
+          confirm,
+        },
+        currentSwig,
+        feePayer,
+      );
+    },
+    async transferToken({
+      mint,
+      to,
+      amount,
+      decimals,
+      signWith,
+      confirm,
+      tokenProgram,
+    }) {
+      // Fetch swig + fee payer once (same pattern as `transferSol`) so a
+      // lazy `transferToken` doesn't pay two `fetchSwig` round-trips when
+      // the deposit-address cache is cold.
+      const [currentSwig, feePayer] = await Promise.all([
+        fetchSwig(client.solanaRpc, walletAddress),
+        client.getFeePayer(),
+      ]);
+      const depositAddress = await resolveDepositAddress(currentSwig);
+      const tokenProgramAddress = tokenProgram ?? TOKEN_PROGRAM_ADDRESS;
+
+      // Derive both ATAs in parallel — pure local crypto, no RPC.
+      const [[sourceAta], [destinationAta]] = await Promise.all([
+        findAssociatedTokenPda({
+          mint,
+          owner: depositAddress,
+          tokenProgram: tokenProgramAddress,
+        }),
+        findAssociatedTokenPda({
+          mint,
+          owner: to,
+          tokenProgram: tokenProgramAddress,
+        }),
+      ]);
+
+      return sendWithSwig(
+        {
+          signWith,
+          instructions: [
+            getSwigCreateAssociatedTokenIdempotentInstruction({
+              payer: feePayer,
+              ata: destinationAta,
+              owner: to,
+              mint,
+              tokenProgram,
+            }),
+            getSwigTransferTokenInstruction({
+              source: sourceAta,
+              destination: destinationAta,
+              mint,
+              authority: depositAddress,
+              amount,
+              decimals,
+              tokenProgram,
+            }),
           ],
           confirm,
         },

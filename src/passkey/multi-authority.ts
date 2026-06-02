@@ -1,4 +1,4 @@
-import { type Address } from "@solana/kit";
+import { type Address, type compileTransaction } from "@solana/kit";
 import {
   AddMultipleAuthoritiesInstructionBuilder,
   findSwigPda,
@@ -11,7 +11,6 @@ import {
 
 import { buildSponsoredTransactionMessage } from "../transaction-message.js";
 import { MAX_SESSION_SLOTS } from "./constants.js";
-import type { BuildCreatePasskeyWalletTxResult } from "./types.js";
 
 export type AuthorityKind = "session" | "direct";
 
@@ -23,6 +22,12 @@ export type BuildCreateMultiAuthoritySwigTxParams = {
   walletId: Uint8Array;
 };
 
+export type BuildCreateMultiAuthoritySwigTxResult = {
+  message: Parameters<typeof compileTransaction>[0];
+  walletAddress: Address;
+  walletId: Uint8Array;
+};
+
 function authorityInfoFor(kind: AuthorityKind, pubkey: Uint8Array) {
   return kind === "session"
     ? createSecp256r1SessionAuthorityInfo(pubkey, MAX_SESSION_SLOTS)
@@ -31,7 +36,7 @@ function authorityInfoFor(kind: AuthorityKind, pubkey: Uint8Array) {
 
 export async function buildCreateMultiAuthoritySwigTx(
   params: BuildCreateMultiAuthoritySwigTxParams,
-): Promise<BuildCreatePasskeyWalletTxResult> {
+): Promise<BuildCreateMultiAuthoritySwigTxResult> {
   if (params.authorities.length === 0) {
     throw new Error(
       "buildCreateMultiAuthoritySwigTx: at least one authority required",

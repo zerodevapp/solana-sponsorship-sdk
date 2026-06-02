@@ -49,9 +49,30 @@ export type ZeroDevSponsorClientConfig = {
   /**
    * Optional. Overrides the default
    * https://rpc.zerodev.app/api/v3/svm/<projectId>/chain/<chainId> endpoint.
-   * Use for local sponsor binaries or staging deployments.
+   *
+   * Accepts either:
+   * - a static `string` — used as-is for every request (typical for local
+   *   sponsor binaries or a fixed staging deployment), or
+   * - a callable `(projectId, chainId) => string` — invoked once at client
+   *   construction with the resolved `projectId` / `chainId`. Use for
+   *   per-chain or per-environment templating without hard-coding URL
+   *   fragments at the call site.
+   *
+   * @example
+   * ```ts
+   * // Per-chain templating: route mainnet to a paid sponsor, devnet to
+   * // a free one — both keyed off the same projectId.
+   * createZeroDevSponsorClient({
+   *   projectId: "abc",
+   *   network: "mainnet",
+   *   sponsorshipRpcUrl: (projectId, chainId) =>
+   *     chainId === ChainId.SolanaMainnet
+   *       ? `https://prod-sponsor.example.com/${projectId}/${chainId}`
+   *       : `https://staging-sponsor.example.com/${projectId}/${chainId}`,
+   * });
+   * ```
    */
-  sponsorshipRpcUrl?: string;
+  sponsorshipRpcUrl?: string | ((projectId: string, chainId: ChainId) => string);
   cache?: ZeroDevSponsorClientCacheConfig;
 } & (
   | { network: Network; chainId?: never }
@@ -94,11 +115,13 @@ export function createZeroDevSponsorClient(
       ? config.chainId
       : chainIdForNetwork(config.network);
   const endpoint =
-    config.sponsorshipRpcUrl ??
-    sponsorshipEndpointFor({
-      projectId: config.projectId,
-      chainId,
-    });
+    typeof config.sponsorshipRpcUrl === "function"
+      ? config.sponsorshipRpcUrl(config.projectId, chainId)
+      : (config.sponsorshipRpcUrl ??
+        sponsorshipEndpointFor({
+          projectId: config.projectId,
+          chainId,
+        }));
   const sponsorshipRpc = createSponsorshipRpc({ endpoint });
 
   const network = config.network ?? networkForChainId(chainId);
@@ -176,8 +199,12 @@ export type {
   SponsorAndSendResult,
 } from "./sponsor-and-send.js";
 export {
+  getSwigCreateAssociatedTokenIdempotentInstruction,
   getSwigTransferSolInstruction,
+  getSwigTransferTokenInstruction,
+  type SwigCreateAssociatedTokenIdempotentParams,
   type SwigTransferSolParams,
+  type SwigTransferTokenParams,
 } from "./swig-instructions.js";
 export type {
   ExportedSession,

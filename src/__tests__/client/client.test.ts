@@ -188,4 +188,36 @@ describe("createZeroDevSponsorClient", () => {
       "https://rpc.zerodev.app/api/v3/svm/abc/chain/9034109931",
     );
   });
+
+  it("invokes sponsorshipRpcUrl callable with (projectId, chainId) and uses the returned URL", async () => {
+    const fetchMock = mockSponsorFetch({
+      zd_getFeePayer: { feePayer: TEST_FEE_PAYER },
+    });
+
+    const calls: Array<[string, ChainId]> = [];
+    const urlFor = mock((projectId: string, chainId: ChainId) => {
+      calls.push([projectId, chainId]);
+      return `https://sponsor.example.com/${projectId}/chain/${chainId}`;
+    });
+
+    const client = createZeroDevSponsorClient({
+      projectId: "myProj",
+      chainId: ChainId.SolanaDevnet,
+      sponsorshipRpcUrl: urlFor,
+    });
+
+    // (a) callable invoked with the right (projectId, chainId)
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toEqual(["myProj", ChainId.SolanaDevnet]);
+
+    // (b) the returned URL is what the sponsor RPC uses
+    await client.sponsorshipRpc.getFeePayer().send();
+    const callArgs = fetchMock.mock.calls[0] as [
+      RequestInfo | URL,
+      RequestInit,
+    ];
+    expect(callArgs[0].toString()).toBe(
+      `https://sponsor.example.com/myProj/chain/${ChainId.SolanaDevnet}`,
+    );
+  });
 });
