@@ -276,14 +276,14 @@ In γ-lite branch, the caller is `account.send`, which has already picked the ri
 
 `solana-passkey-e2e/tests/integration/passkey-flow.negatives.test.ts` — adds one new assertion: `account.importSession(blobFromAnotherAccount)` throws `WrongAccountError`.
 
-## 10. Spike outcome — TO FILL IN
+## 10. Spike outcome
 
-| U1 result | TBD (run before locking the implementation plan) |
+| U1 result | Mock-level builder shape verified. On-chain verification deferred to Task 14 (e2e dogfood). |
 |---|---|
-| `findRolesByAuthorityAddress` returns N roles | _ |
-| Role kind discriminator field name | _ |
-| Order stable across re-fetches | _ |
-| Branch selected | γ / γ-lite |
+| `findRolesByAuthorityAddress` returns N roles | N/A (mock-level; on-chain verification in Task 14) |
+| Role kind discriminator field name | N/A (mock-level; on-chain verification in Task 14) |
+| Order stable across re-fetches | N/A (mock-level; on-chain verification in Task 14) |
+| Branch selected | γ |
 
 ## 11. Risks
 
