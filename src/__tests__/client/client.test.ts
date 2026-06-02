@@ -149,4 +149,43 @@ describe("createZeroDevSponsorClient", () => {
       createZeroDevSponsorClient({ projectId: "abc", network: "mainnet" }),
     ).toThrow(/solanaRpcUrl/);
   });
+
+  it("uses sponsorshipRpcUrl override when supplied", async () => {
+    const fetchMock = mockSponsorFetch({
+      zd_getFeePayer: { feePayer: TEST_FEE_PAYER },
+    });
+
+    const client = createZeroDevSponsorClient({
+      projectId: "abc",
+      network: "devnet",
+      sponsorshipRpcUrl: "http://127.0.0.1:8989/custom",
+    });
+    await client.sponsorshipRpc.getFeePayer().send();
+
+    const callArgs = fetchMock.mock.calls[0] as [
+      RequestInfo | URL,
+      RequestInit,
+    ];
+    expect(callArgs[0].toString()).toBe("http://127.0.0.1:8989/custom");
+  });
+
+  it("falls back to the derived endpoint when sponsorshipRpcUrl is omitted", async () => {
+    const fetchMock = mockSponsorFetch({
+      zd_getFeePayer: { feePayer: TEST_FEE_PAYER },
+    });
+
+    const client = createZeroDevSponsorClient({
+      projectId: "abc",
+      network: "devnet",
+    });
+    await client.sponsorshipRpc.getFeePayer().send();
+
+    const callArgs = fetchMock.mock.calls[0] as [
+      RequestInfo | URL,
+      RequestInit,
+    ];
+    expect(callArgs[0].toString()).toBe(
+      "https://rpc.zerodev.app/api/v3/svm/abc/chain/9034109931",
+    );
+  });
 });

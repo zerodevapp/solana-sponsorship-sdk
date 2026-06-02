@@ -46,6 +46,12 @@ export type ZeroDevSponsorClientCacheConfig = {
 export type ZeroDevSponsorClientConfig = {
   projectId: string;
   solanaRpcUrl?: string;
+  /**
+   * Optional. Overrides the default
+   * https://rpc.zerodev.app/api/v3/svm/<projectId>/chain/<chainId> endpoint.
+   * Use for local sponsor binaries or staging deployments.
+   */
+  sponsorshipRpcUrl?: string;
   cache?: ZeroDevSponsorClientCacheConfig;
 } & (
   | { network: Network; chainId?: never }
@@ -87,10 +93,12 @@ export function createZeroDevSponsorClient(
     config.chainId !== undefined
       ? config.chainId
       : chainIdForNetwork(config.network);
-  const endpoint = sponsorshipEndpointFor({
-    projectId: config.projectId,
-    chainId,
-  });
+  const endpoint =
+    config.sponsorshipRpcUrl ??
+    sponsorshipEndpointFor({
+      projectId: config.projectId,
+      chainId,
+    });
   const sponsorshipRpc = createSponsorshipRpc({ endpoint });
 
   const network = config.network ?? networkForChainId(chainId);
