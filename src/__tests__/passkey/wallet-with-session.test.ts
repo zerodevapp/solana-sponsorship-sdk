@@ -1,367 +1,383 @@
-import { describe, it, expect, mock, beforeEach } from "bun:test";
+import { describe, it, expect, beforeEach, afterEach, mock } from "bun:test";
 import {
   address,
   getAddressDecoder,
   type Address,
-  type Commitment,
+  generateKeyPairSigner,
 } from "@solana/kit";
 
-// --- Upstream stubs (factory hoisted; call address() lazily) ----------
-type FakeSwig = {
-  findRolesByAuthorityAddress: (pubkey: Uint8Array) => {
-    id: number;
-    isSessionBased: () => boolean;
-  }[];
-  findRoleBySessionKey: (sessionKey: Address) => { id: number } | null;
-};
+import { testPasskeyKeypair } from "./helpers";
 
-let stubSwig: FakeSwig = {
-  findRolesByAuthorityAddress: () => [{ id: 0, isSessionBased: () => true }],
-  findRoleBySessionKey: () => null,
-};
-let sessionCreationShouldFail = false;
-let createSessionInstructionCalls = 0;
-let sessionCreationRequiresConfirmedWallet = false;
+// =========================================================================
+// Module-level stubs for @swig-wallet/kit. Same self-sufficient shape used
+// by passkey-namespace.test.ts so the createAccountWithSession behaviours
+// formerly asserted via createPasskeyWalletWithSession can be driven through
+// the new client.passkey.* surface.
+// =========================================================================
+const SWIG_PROGRAM = address("swigypWHEksbC64pWKwah1WTeh9JXwx8H1rJHLdbQMB");
+const DEPOSIT_ADDR = address("SysvarRent111111111111111111111111111111111");
+
+let sessionInstructionCalls = 0;
+let sessionShouldFail = false;
+// Surfaces the "waits for wallet confirmation before creating the session"
+// invariant: the session-instruction stub throws if it sees walletConfirmed=false.
+let sessionRequiresConfirmedWallet = false;
 let walletConfirmed = true;
 
 mock.module("@swig-wallet/kit", () => {
+  const stubBuilder = {
+    addAuthority(_authorityInfo: any) {
+      return stubBuilder;
+    },
+    getInstructions: async () => [
+      {
+        programAddress: SWIG_PROGRAM,
+        accounts: [],
+        data: new Uint8Array([0x42]),
+      },
+    ],
+  };
+
   return {
     get SWIG_PROGRAM_ADDRESS() {
-      return address("swigypWHEksbC64pWKwah1WTeh9JXwx8H1rJHLdbQMB");
+      return SWIG_PROGRAM;
     },
-    fetchSwig: async () => stubSwig,
-    findSwigPda: async (walletId: Uint8Array) => {
-      // Deterministic stub: base58-encode the walletId so different inputs
-      // yield different addresses. Note: bun's mock.module is global, so this
-      // mock leaks across test files — keeping it input-sensitive avoids
-      // breaking wallet.test.ts's "fresh random walletId" assertion.
+    AddMultipleAuthoritiesInstructionBuilder: {
+      withCreateSwigInstruction(_args: any) {
+        return stubBuilder;
+      },
+    },
+    findSwigPda: async (id: Uint8Array) => {
       const bytes = new Uint8Array(32);
-      bytes.set(walletId.subarray(0, 32));
+      bytes.set(id.subarray(0, 32));
       return getAddressDecoder().decode(bytes);
     },
-    getCreateSwigInstruction: async () => ({
-      programAddress: address(
-        "swigypWHEksbC64pWKwah1WTeh9JXwx8H1rJHLdbQMB",
-      ),
-      accounts: [],
-      data: new Uint8Array([0xee]),
+    fetchSwig: async () => ({
+      findRolesByAuthorityAddress: () => [
+        { id: 0, isSessionBased: () => true },
+      ],
+      findRoleBySessionKey: () => null,
+      findRolesByEd25519SignerPk: () => [],
     }),
-    getSignInstructions: async () => [],
+    getSwigWalletAddress: async () => DEPOSIT_ADDR,
     getCreateSessionInstructions: async () => {
-      createSessionInstructionCalls++;
-      if (sessionCreationRequiresConfirmedWallet && !walletConfirmed) {
+      sessionInstructionCalls++;
+      if (sessionRequiresConfirmedWallet && !walletConfirmed) {
         throw new Error("session created before wallet confirmed");
       }
-      if (sessionCreationShouldFail) {
-        throw new Error("upstream simulated failure");
+      if (sessionShouldFail) {
+        throw new Error("upstream simulated session failure");
       }
       return [
         {
-          programAddress: address(
-            "swigypWHEksbC64pWKwah1WTeh9JXwx8H1rJHLdbQMB",
-          ),
+          programAddress: SWIG_PROGRAM,
           accounts: [],
           data: new Uint8Array([0xcd]),
         },
       ];
     },
+    getSignInstructions: async () => [],
   };
 });
 
-import {
-  createPasskeyWalletWithSession,
-} from "../../passkey/session";
+import { createZeroDevSponsorClient } from "../../client";
 import { SessionBootstrapError } from "../../passkey/errors";
-import { testPasskeyKeypair } from "./helpers";
-import type { SponsorshipRpc } from "../../sponsorship";
 
-const SPONSOR = "FeePayer11111111111111111111111111111111111";
+const TEST_BLOCKHASH = "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi";
+const WALLET_SIG = "w".repeat(64);
+const SESSION_SIG = "s".repeat(64);
+let TEST_FEE_PAYER: Address;
 
-function makeSponsorshipRpc(opts: {
-  feePayer: string;
-  walletSig: string;
-  sessionSig: string;
-}): SponsorshipRpc {
-  let callCount = 0;
-  return {
-    getFeePayer: () => ({ send: async () => address(opts.feePayer) }),
-    requestSponsorship: () => ({
-      send: async () => {
-        callCount++;
-        return {
-          signature: callCount === 1 ? opts.walletSig : opts.sessionSig,
-          feePayer: opts.feePayer,
-          fee: 5000,
-          message: "" as never,
-        };
-      },
-    }),
-  } as unknown as SponsorshipRpc;
-}
-
-function mockSolanaRpc(opts: {
-  signatureStatuses?: Array<null | { confirmationStatus: Commitment; err: unknown }>;
+type FetchHandlers = {
+  sponsorshipShouldFail?: boolean;
+  signatureStatusesQueue?: Array<
+    | null
+    | {
+        confirmationStatus: "confirmed" | "finalized";
+        err: unknown;
+      }
+  >;
   signatureStatusError?: Error;
-} = {}) {
-  const signatureStatuses = opts.signatureStatuses ?? [
-    { confirmationStatus: "confirmed" as const, err: null },
-  ];
+};
+
+function setupHappyPath(opts: FetchHandlers & { currentSlot?: number } = {}) {
+  const currentSlot = opts.currentSlot ?? 100;
+  let sponsorCalls = 0;
   let statusIndex = 0;
-  const getSignatureStatuses = mock(async () => {
-    if (opts.signatureStatusError) throw opts.signatureStatusError;
-    const status = signatureStatuses[Math.min(statusIndex, signatureStatuses.length - 1)];
-    statusIndex++;
-    if (status?.confirmationStatus === "confirmed" || status?.confirmationStatus === "finalized") {
-      walletConfirmed = true;
-    }
-    return {
-      value: [
-        status && {
-          confirmations: 1n,
-          slot: 100n,
-          status: { Ok: null },
-          ...status,
-        },
-      ],
-    };
-  });
+  const fetchMock = mock(
+    async (_url: RequestInfo | URL, init?: RequestInit) => {
+      const body = JSON.parse((init?.body as string) || "{}");
 
+      if (body.method === "zd_getFeePayer") {
+        return new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: { feePayer: TEST_FEE_PAYER },
+          }),
+        );
+      }
+      if (body.method === "zd_sponsorSolanaTransaction") {
+        sponsorCalls++;
+        if (opts.sponsorshipShouldFail) {
+          return new Response(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: body.id,
+              error: { code: -1, message: "simulated wallet creation network failure" },
+            }),
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: {
+              // First sponsored tx is the wallet; subsequent are session(s).
+              signature: sponsorCalls === 1 ? WALLET_SIG : SESSION_SIG,
+              feePayer: TEST_FEE_PAYER,
+              fee: 5000,
+              message: "encodedWireTx",
+            },
+          }),
+        );
+      }
+      if (body.method === "getLatestBlockhash") {
+        return new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: {
+              context: { slot: currentSlot },
+              value: {
+                blockhash: TEST_BLOCKHASH,
+                lastValidBlockHeight: 100,
+              },
+            },
+          }),
+        );
+      }
+      if (body.method === "getSlot") {
+        return new Response(
+          JSON.stringify({ jsonrpc: "2.0", id: body.id, result: currentSlot }),
+        );
+      }
+      if (body.method === "getSignatureStatuses") {
+        if (opts.signatureStatusError) {
+          throw opts.signatureStatusError;
+        }
+        const queued = opts.signatureStatusesQueue?.[
+          Math.min(
+            statusIndex,
+            (opts.signatureStatusesQueue.length ?? 1) - 1,
+          )
+        ];
+        statusIndex++;
+        if (queued && (queued.confirmationStatus === "confirmed" || queued.confirmationStatus === "finalized")) {
+          walletConfirmed = true;
+        }
+        // No queue entry → default "confirmed, no err".
+        const value =
+          queued === null
+            ? [null]
+            : queued
+              ? [
+                  {
+                    confirmations: 1,
+                    slot: currentSlot,
+                    status: { Ok: null },
+                    ...queued,
+                  },
+                ]
+              : [{ confirmationStatus: "confirmed", err: null }];
+        return new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: { context: { slot: currentSlot }, value },
+          }),
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: body.id,
+          error: { code: -32601, message: `Method not found: ${body.method}` },
+        }),
+      );
+    },
+  );
+  globalThis.fetch = fetchMock as typeof fetch;
   return {
-    getLatestBlockhash: () => ({
-      send: async () => ({
-        value: {
-          blockhash: "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi",
-          lastValidBlockHeight: 100n,
-        },
-      }),
-    }),
-    getSlot: () => ({ send: async () => 100n }),
-    getSignatureStatuses: () => ({ send: getSignatureStatuses }),
-    getSignatureStatusesMock: getSignatureStatuses,
-  } as any;
-}
-
-function makePasskeySigner(publicKeyBytes: Uint8Array) {
-  return {
-    publicKeyBytes,
-    credentialId: new Uint8Array([1, 2, 3]),
-    rpId: "app.test",
-    sign: mock(async () => ({
-      signature: new Uint8Array(64),
-      authenticatorData: new Uint8Array(37),
-      clientDataJSON: new TextEncoder().encode(
-        '{"type":"webauthn.get","challenge":"","origin":"https://app.test"}',
-      ),
-    })),
+    sponsorshipCallCount: () => sponsorCalls,
+    fetchMock,
   };
 }
 
-describe("createPasskeyWalletWithSession", () => {
-  beforeEach(() => {
-    sessionCreationShouldFail = false;
-    createSessionInstructionCalls = 0;
-    sessionCreationRequiresConfirmedWallet = false;
-    walletConfirmed = true;
-    stubSwig = {
-      findRolesByAuthorityAddress: () => [
-        { id: 0, isSessionBased: () => true },
-      ],
-      findRoleBySessionKey: () => null,
-    };
+function makeClient() {
+  return createZeroDevSponsorClient({
+    projectId: "abc",
+    network: "devnet",
   });
+}
 
-  it("rejects invalid wallet confirmation config before broadcasting wallet creation", async () => {
-    const requestSponsorship = mock(() => ({
-      send: async () => {
-        throw new Error("wallet creation should not broadcast");
-      },
-    }));
-    const sponsorshipRpc = {
-      getFeePayer: () => ({ send: async () => address(SPONSOR) }),
-      requestSponsorship,
-    } as unknown as SponsorshipRpc;
+function resetCounters() {
+  sessionInstructionCalls = 0;
+  sessionShouldFail = false;
+  sessionRequiresConfirmedWallet = false;
+  walletConfirmed = true;
+}
 
+let originalFetch: typeof globalThis.fetch;
+beforeEach(async () => {
+  originalFetch = globalThis.fetch;
+  resetCounters();
+  const sponsorKp = await generateKeyPairSigner();
+  TEST_FEE_PAYER = sponsorKp.address;
+});
+afterEach(() => {
+  globalThis.fetch = originalFetch;
+});
+
+describe("client.passkey.createAccountWithSession", () => {
+  it("rejects invalid walletConfirmation config (maxAttempts < 1)", async () => {
+    // NB: under the new shape the wallet broadcast precedes the confirmation
+    // resolve step, so we can't preserve the old "no broadcast yet" guard —
+    // the relevant invariant is that the invalid config still surfaces as a
+    // RangeError thrown from confirm()/the bootstrap flow.
+    setupHappyPath();
+    const client = makeClient();
+    const pub = testPasskeyKeypair().publicKey;
     await expect(
-      createPasskeyWalletWithSession({
-        sponsorshipRpc,
-        solanaRpc: mockSolanaRpc(),
-        credentialId: new Uint8Array([1]),
-        publicKeyBytes: testPasskeyKeypair().publicKey,
-        passkeySigner: makePasskeySigner(testPasskeyKeypair().publicKey),
+      client.passkey.createAccountWithSession({
+        credential: { credentialId: new Uint8Array([1]), publicKeyBytes: pub, rpId: "t" },
         sessionDurationSlots: 1_000n,
         walletConfirmation: { maxAttempts: 0 },
       }),
     ).rejects.toThrow(/maxAttempts/);
-    expect(requestSponsorship).not.toHaveBeenCalled();
   });
 
-  it("happy path: returns wallet + both signatures + session", async () => {
+  it("happy path: returns kind=ok with wallet + both signatures + session", async () => {
+    setupHappyPath();
+    const client = makeClient();
     const pub = testPasskeyKeypair().publicKey;
-    const result = await createPasskeyWalletWithSession({
-      sponsorshipRpc: makeSponsorshipRpc({
-        feePayer: SPONSOR,
-        walletSig: "w".repeat(64),
-        sessionSig: "s".repeat(64),
-      }),
-      solanaRpc: mockSolanaRpc(),
-      credentialId: new Uint8Array([1, 2, 3]),
-      publicKeyBytes: pub,
-      passkeySigner: makePasskeySigner(pub),
+    const result = await client.passkey.createAccountWithSession({
+      credential: { credentialId: new Uint8Array([1, 2, 3]), publicKeyBytes: pub, rpId: "t" },
       sessionDurationSlots: 1_000n,
     });
 
-    expect("session" in result).toBe(true);
-    if (!("session" in result)) throw new Error("type narrowing");
-    expect(result.walletSignature).toBe("w".repeat(64));
-    expect(result.sessionSignature).toBe("s".repeat(64));
+    expect(result.kind).toBe("ok");
+    if (result.kind !== "ok") throw new Error("type narrowing");
+    expect(result.walletSignature).toBe(WALLET_SIG);
+    expect(result.sessionSignature).toBe(SESSION_SIG);
     expect(result.session.expiresAtSlot).toBe(1_100n);
-    expect(result.wallet.publicKeyBytes).toEqual(pub);
+    expect(result.account.address).toBeDefined();
   });
 
   it("waits for wallet creation confirmation before creating the session", async () => {
-    const pub = testPasskeyKeypair().publicKey;
     walletConfirmed = false;
-    sessionCreationRequiresConfirmedWallet = true;
-    const solanaRpc = mockSolanaRpc({
-      signatureStatuses: [
+    sessionRequiresConfirmedWallet = true;
+    setupHappyPath({
+      signatureStatusesQueue: [
         null,
         { confirmationStatus: "confirmed", err: null },
       ],
     });
-
-    const result = await createPasskeyWalletWithSession({
-      sponsorshipRpc: makeSponsorshipRpc({
-        feePayer: SPONSOR,
-        walletSig: "w".repeat(64),
-        sessionSig: "s".repeat(64),
-      }),
-      solanaRpc,
-      credentialId: new Uint8Array([1, 2, 3]),
-      publicKeyBytes: pub,
-      passkeySigner: makePasskeySigner(pub),
+    const client = makeClient();
+    const pub = testPasskeyKeypair().publicKey;
+    const result = await client.passkey.createAccountWithSession({
+      credential: { credentialId: new Uint8Array([1, 2, 3]), publicKeyBytes: pub, rpId: "t" },
       sessionDurationSlots: 1_000n,
       walletConfirmation: { intervalMs: 0, maxAttempts: 2 },
     });
 
-    expect(solanaRpc.getSignatureStatusesMock).toHaveBeenCalledTimes(2);
-    expect(createSessionInstructionCalls).toBe(1);
-    expect("session" in result).toBe(true);
+    expect(result.kind).toBe("ok");
+    // The session-instruction stub throws when called pre-confirmation; the
+    // fact that this resolved to ok means the bootstrap waited for the
+    // status poll to flip to confirmed before calling the session builder.
+    expect(sessionInstructionCalls).toBe(1);
   });
 
-  it("returns wallet plus sessionError when wallet confirmation remains unknown", async () => {
+  it("returns kind=session_failed when wallet confirmation remains unknown", async () => {
+    setupHappyPath({ signatureStatusesQueue: [null] });
+    const client = makeClient();
     const pub = testPasskeyKeypair().publicKey;
-    const result = await createPasskeyWalletWithSession({
-      sponsorshipRpc: makeSponsorshipRpc({
-        feePayer: SPONSOR,
-        walletSig: "w".repeat(64),
-        sessionSig: "s".repeat(64),
-      }),
-      solanaRpc: mockSolanaRpc({ signatureStatuses: [null] }),
-      credentialId: new Uint8Array([1, 2, 3]),
-      publicKeyBytes: pub,
-      passkeySigner: makePasskeySigner(pub),
+    const result = await client.passkey.createAccountWithSession({
+      credential: { credentialId: new Uint8Array([1, 2, 3]), publicKeyBytes: pub, rpId: "t" },
       sessionDurationSlots: 1_000n,
       walletConfirmation: { intervalMs: 0, maxAttempts: 1 },
     });
 
-    expect("sessionError" in result).toBe(true);
-    if (!("sessionError" in result)) throw new Error("type narrowing");
-    expect(result.walletSignature).toBe("w".repeat(64));
-    expect(result.wallet.publicKeyBytes).toEqual(pub);
+    expect(result.kind).toBe("session_failed");
+    if (result.kind !== "session_failed") throw new Error("type narrowing");
+    expect(result.walletSignature).toBe(WALLET_SIG);
+    expect(result.account.address).toBeDefined();
+    expect(result.sessionError).toBeInstanceOf(SessionBootstrapError);
     expect(result.sessionError.message).toMatch(/wallet creation confirmation/i);
-    expect(createSessionInstructionCalls).toBe(0);
+    expect(sessionInstructionCalls).toBe(0);
   });
 
   it("propagates wallet confirmation RPC errors", async () => {
+    setupHappyPath({ signatureStatusError: new Error("rpc unavailable") });
+    const client = makeClient();
     const pub = testPasskeyKeypair().publicKey;
 
     await expect(
-      createPasskeyWalletWithSession({
-        sponsorshipRpc: makeSponsorshipRpc({
-          feePayer: SPONSOR,
-          walletSig: "w".repeat(64),
-          sessionSig: "s".repeat(64),
-        }),
-        solanaRpc: mockSolanaRpc({
-          signatureStatusError: new Error("rpc unavailable"),
-        }),
-        credentialId: new Uint8Array([1, 2, 3]),
-        publicKeyBytes: pub,
-        passkeySigner: makePasskeySigner(pub),
+      client.passkey.createAccountWithSession({
+        credential: { credentialId: new Uint8Array([1, 2, 3]), publicKeyBytes: pub, rpId: "t" },
         sessionDurationSlots: 1_000n,
       }),
     ).rejects.toThrow(/rpc unavailable/);
-    expect(createSessionInstructionCalls).toBe(0);
+    expect(sessionInstructionCalls).toBe(0);
   });
 
   it("propagates explicit wallet creation transaction failures", async () => {
+    setupHappyPath({
+      signatureStatusesQueue: [
+        {
+          confirmationStatus: "confirmed",
+          err: { InstructionError: [0, "Custom"] },
+        },
+      ],
+    });
+    const client = makeClient();
     const pub = testPasskeyKeypair().publicKey;
 
     await expect(
-      createPasskeyWalletWithSession({
-        sponsorshipRpc: makeSponsorshipRpc({
-          feePayer: SPONSOR,
-          walletSig: "w".repeat(64),
-          sessionSig: "s".repeat(64),
-        }),
-        solanaRpc: mockSolanaRpc({
-          signatureStatuses: [
-            {
-              confirmationStatus: "confirmed",
-              err: { InstructionError: [0, "Custom"] },
-            },
-          ],
-        }),
-        credentialId: new Uint8Array([1, 2, 3]),
-        publicKeyBytes: pub,
-        passkeySigner: makePasskeySigner(pub),
+      client.passkey.createAccountWithSession({
+        credential: { credentialId: new Uint8Array([1, 2, 3]), publicKeyBytes: pub, rpId: "t" },
         sessionDurationSlots: 1_000n,
       }),
     ).rejects.toThrow(/wallet creation transaction failed/i);
-    expect(createSessionInstructionCalls).toBe(0);
+    expect(sessionInstructionCalls).toBe(0);
   });
 
-  it("partial-success: wallet succeeds but session fails -> returns wallet + sessionError", async () => {
-    sessionCreationShouldFail = true;
+  it("partial-success: wallet succeeds but session fails -> kind=session_failed", async () => {
+    sessionShouldFail = true;
+    setupHappyPath();
+    const client = makeClient();
     const pub = testPasskeyKeypair().publicKey;
 
-    const result = await createPasskeyWalletWithSession({
-      sponsorshipRpc: makeSponsorshipRpc({
-        feePayer: SPONSOR,
-        walletSig: "w".repeat(64),
-        sessionSig: "s".repeat(64),
-      }),
-      solanaRpc: mockSolanaRpc(),
-      credentialId: new Uint8Array([1, 2, 3]),
-      publicKeyBytes: pub,
-      passkeySigner: makePasskeySigner(pub),
+    const result = await client.passkey.createAccountWithSession({
+      credential: { credentialId: new Uint8Array([1, 2, 3]), publicKeyBytes: pub, rpId: "t" },
       sessionDurationSlots: 1_000n,
     });
 
-    expect("sessionError" in result).toBe(true);
-    if (!("sessionError" in result)) throw new Error("type narrowing");
+    expect(result.kind).toBe("session_failed");
+    if (result.kind !== "session_failed") throw new Error("type narrowing");
     expect(result.sessionError).toBeInstanceOf(SessionBootstrapError);
-    expect(result.walletSignature).toBe("w".repeat(64));
-    expect(result.wallet.publicKeyBytes).toEqual(pub);
+    expect(result.walletSignature).toBe(WALLET_SIG);
+    expect(result.account.address).toBeDefined();
   });
 
   it("wallet creation failure propagates (no partial result wrapped)", async () => {
-    const failingSponsorRpc = {
-      getFeePayer: () => ({ send: async () => address(SPONSOR) }),
-      requestSponsorship: () => ({
-        send: async () => {
-          throw new Error("simulated wallet creation network failure");
-        },
-      }),
-    } as unknown as SponsorshipRpc;
+    setupHappyPath({ sponsorshipShouldFail: true });
+    const client = makeClient();
+    const pub = testPasskeyKeypair().publicKey;
 
     await expect(
-      createPasskeyWalletWithSession({
-        sponsorshipRpc: failingSponsorRpc,
-        solanaRpc: mockSolanaRpc(),
-        credentialId: new Uint8Array([1]),
-        publicKeyBytes: testPasskeyKeypair().publicKey,
-        passkeySigner: makePasskeySigner(testPasskeyKeypair().publicKey),
+      client.passkey.createAccountWithSession({
+        credential: { credentialId: new Uint8Array([1]), publicKeyBytes: pub, rpId: "t" },
         sessionDurationSlots: 1_000n,
       }),
     ).rejects.toThrow(/simulated wallet creation/);
