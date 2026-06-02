@@ -91,6 +91,7 @@ import {
   AttachAccountMismatchError,
   CredentialMismatchError,
   SessionBootstrapError,
+  WalletConfirmationError,
 } from "../../passkey/errors";
 
 const TEST_BLOCKHASH = "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi";
@@ -379,8 +380,8 @@ describe("client.passkey.createAccount", () => {
     expect(cache.size).toBe(1);
   });
 
-  it("rejects re-use of credentialId with a different rpId (CredentialMismatchError)", async () => {
-    setupHappyPath();
+  it("rejects re-use of credentialId with a different rpId (CredentialMismatchError) BEFORE broadcast", async () => {
+    const { calls } = setupHappyPath();
     const client = makeClient();
     const pub = testPasskeyKeypair().publicKey;
     const credentialId = new Uint8Array([1, 2, 3, 4]);
@@ -388,15 +389,29 @@ describe("client.passkey.createAccount", () => {
     await client.passkey.createAccount({
       credential: { credentialId, publicKeyBytes: pub, rpId: "first.app" },
     });
+
+    // One sponsored broadcast from the first (successful) createAccount.
+    const sponsorCallsBeforeMismatch = calls.filter(
+      (c) => c.method === "zd_sponsorSolanaTransaction",
+    ).length;
+    expect(sponsorCallsBeforeMismatch).toBe(1);
+
     await expect(
       client.passkey.createAccount({
         credential: { credentialId, publicKeyBytes: pub, rpId: "second.app" },
       }),
     ).rejects.toBeInstanceOf(CredentialMismatchError);
+
+    // The mismatch check must fire BEFORE any sponsored broadcast so the
+    // wallet signature isn't paid-for-then-dropped. Count must not grow.
+    const sponsorCallsAfterMismatch = calls.filter(
+      (c) => c.method === "zd_sponsorSolanaTransaction",
+    ).length;
+    expect(sponsorCallsAfterMismatch).toBe(sponsorCallsBeforeMismatch);
   });
 
-  it("rejects re-use of credentialId with different publicKeyBytes (CredentialMismatchError)", async () => {
-    setupHappyPath();
+  it("rejects re-use of credentialId with different publicKeyBytes (CredentialMismatchError) BEFORE broadcast", async () => {
+    const { calls } = setupHappyPath();
     const client = makeClient();
     const pub1 = testPasskeyKeypair(7).publicKey;
     const pub2 = testPasskeyKeypair(11).publicKey;
@@ -405,11 +420,56 @@ describe("client.passkey.createAccount", () => {
     await client.passkey.createAccount({
       credential: { credentialId, publicKeyBytes: pub1, rpId: "same.app" },
     });
+
+    const sponsorCallsBeforeMismatch = calls.filter(
+      (c) => c.method === "zd_sponsorSolanaTransaction",
+    ).length;
+    expect(sponsorCallsBeforeMismatch).toBe(1);
+
     await expect(
       client.passkey.createAccount({
         credential: { credentialId, publicKeyBytes: pub2, rpId: "same.app" },
       }),
     ).rejects.toBeInstanceOf(CredentialMismatchError);
+
+    const sponsorCallsAfterMismatch = calls.filter(
+      (c) => c.method === "zd_sponsorSolanaTransaction",
+    ).length;
+    expect(sponsorCallsAfterMismatch).toBe(sponsorCallsBeforeMismatch);
+  });
+
+  it("confirm: false returns a lazy account with depositAddress undefined until first method call", async () => {
+    const { calls } = setupHappyPath();
+    const client = makeClient();
+    const pub = testPasskeyKeypair().publicKey;
+
+    const { account } = await client.passkey.createAccount({
+      credential: {
+        credentialId: new Uint8Array([2]),
+        publicKeyBytes: pub,
+        rpId: "t",
+      },
+      confirm: false,
+    });
+
+    // No confirmation polling AND no `fetchSwig` round-trip on real RPC —
+    // depositAddress is intentionally undefined until the caller forces
+    // resolution. The presence of the unresolved swig fetch is what would
+    // race a 404 against the freshly-broadcast wallet.
+    expect(account.address).toBeDefined();
+    expect(account.depositAddress).toBeUndefined();
+    expect(
+      calls.some((c) => c.method === "getSignatureStatuses"),
+    ).toBe(false);
+
+    // `ready()` triggers the lazy attach (mocked fetchSwig + getSwigWalletAddress).
+    const { depositAddress } = await account.ready();
+    expect(depositAddress).toBeDefined();
+    expect(account.depositAddress).toBe(depositAddress);
+
+    // Second call must be memoized — no re-fetch.
+    const second = await account.ready();
+    expect(second.depositAddress).toBe(depositAddress);
   });
 });
 
@@ -532,7 +592,7 @@ describe("client.passkey.createAccountWithSession", () => {
     expect(sessionInstructionCalls).toBe(0);
   });
 
-  it("returns kind: 'session_failed' on wallet confirmation failure (wallet broadcast already cost SOL — preserve recoverable state)", async () => {
+  it("returns kind: 'wallet_failed' on wallet confirmation failure (PDA does not exist — preserve walletError, no account)", async () => {
     setupHappyPath({
       signatureStatusesQueue: [
         {
@@ -552,12 +612,12 @@ describe("client.passkey.createAccountWithSession", () => {
       sessionDurationSlots: 1_000n,
       walletConfirmation: { intervalMs: 0, maxAttempts: 1 },
     });
-    expect(result.kind).toBe("session_failed");
-    if (result.kind !== "session_failed") throw new Error("type narrowing");
-    expect(result.account.address).toBeDefined();
+    expect(result.kind).toBe("wallet_failed");
+    if (result.kind !== "wallet_failed") throw new Error("type narrowing");
     expect(result.walletSignature).toBe(TEST_SIGNATURE);
-    expect(result.sessionError).toBeInstanceOf(SessionBootstrapError);
-    expect(result.sessionError.message).toMatch(/wallet creation/i);
+    expect(result.walletAddress).toBeDefined();
+    expect(result.walletError).toBeInstanceOf(WalletConfirmationError);
+    expect(result.walletError.kind).toBe("failed");
     expect(sessionInstructionCalls).toBe(0);
   });
 

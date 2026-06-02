@@ -194,4 +194,54 @@ describe("account.importSession", () => {
       ),
     ).rejects.toBeInstanceOf(MalformedSessionBlobError);
   });
+
+  it("wraps non-numeric expiresAtSlot in MalformedSessionBlobError (BigInt SyntaxError leakage guard)", async () => {
+    const client = makeClient();
+    const account = await attachAccount({
+      wallet: makeWallet(WALLET_A),
+      client,
+    });
+    mockSlot(0);
+
+    // NB: `BigInt('')` is `0n` and `BigInt('0x10')` is `16n` — both
+    // parse successfully and would hit `SessionExpiredError` instead.
+    // Only test inputs the spec actually rejects with `SyntaxError`.
+    for (const bad of ["abc", "1.5", "1e3", "true"]) {
+      await expect(
+        account.importSession(
+          JSON.stringify({
+            v: 1,
+            // 32 bytes base64url so a valid expiresAtSlot would actually
+            // exercise the BigInt parse path that we're checking.
+            secret: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            expiresAtSlot: bad,
+            walletAddress: WALLET_A,
+          }),
+        ),
+      ).rejects.toBeInstanceOf(MalformedSessionBlobError);
+    }
+  });
+
+  it("wraps invalid base64 secret in MalformedSessionBlobError (atob DOMException leakage guard)", async () => {
+    const client = makeClient();
+    const account = await attachAccount({
+      wallet: makeWallet(WALLET_A),
+      client,
+    });
+    mockSlot(0);
+
+    // `***` contains characters outside the base64url alphabet — `atob`
+    // throws `InvalidCharacterError`. Must surface as a wrapped
+    // MalformedSessionBlobError, not raw DOMException.
+    await expect(
+      account.importSession(
+        JSON.stringify({
+          v: 1,
+          secret: "***",
+          expiresAtSlot: "100",
+          walletAddress: WALLET_A,
+        }),
+      ),
+    ).rejects.toBeInstanceOf(MalformedSessionBlobError);
+  });
 });

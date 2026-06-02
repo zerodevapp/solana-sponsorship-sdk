@@ -60,13 +60,33 @@ export async function importSession(
     throw new WrongAccountError(parsed.walletAddress, options.walletAddress);
   }
 
-  const expiresAtSlot = BigInt(parsed.expiresAtSlot);
+  let expiresAtSlot: bigint;
+  try {
+    expiresAtSlot = BigInt(parsed.expiresAtSlot);
+  } catch (e) {
+    // `BigInt('')`, `BigInt('abc')`, `BigInt('1.5')` etc. throw raw
+    // `SyntaxError`. Wrap so the caller sees the documented error type.
+    throw new MalformedSessionBlobError(
+      `expiresAtSlot is not a valid bigint literal (got ${JSON.stringify(parsed.expiresAtSlot)})`,
+      e,
+    );
+  }
   const currentSlot = BigInt(await options.solanaRpc.getSlot().send());
   if (currentSlot >= expiresAtSlot) {
     throw new SessionExpiredError(currentSlot, expiresAtSlot);
   }
 
-  const seed = base64UrlToBytes(parsed.secret);
+  let seed: Uint8Array;
+  try {
+    seed = base64UrlToBytes(parsed.secret);
+  } catch (e) {
+    // `atob` throws `DOMException: InvalidCharacterError` on non-base64
+    // input. Wrap so the caller sees the documented error type.
+    throw new MalformedSessionBlobError(
+      "secret is not a valid base64url string",
+      e,
+    );
+  }
   if (seed.length !== 32) {
     throw new MalformedSessionBlobError(
       `secret must decode to 32 bytes (got ${seed.length})`,

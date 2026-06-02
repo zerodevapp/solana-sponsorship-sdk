@@ -73,10 +73,27 @@ export type AccountSendResult = SponsorAndSendResult;
 export interface PasskeyAccount {
   /** The swig PDA (the "wallet" — the control account). */
   readonly address: Address;
-  /** The inner address where funds actually live. Use this for "fund me" displays. */
-  readonly depositAddress: Address;
+  /**
+   * The inner address where funds actually live. Use this for "fund me"
+   * displays.
+   *
+   * `undefined` when the account was created via
+   * `client.passkey.createAccount({confirm: false})` and no sponsor/send
+   * method has yet triggered the lazy attach. Call `account.ready()` (or
+   * any `send`/`transferSol`/`createSession`/`exportSession`/`importSession`
+   * method) to populate it.
+   */
+  readonly depositAddress: Address | undefined;
   readonly credentialId: Uint8Array;
   readonly publicKeyBytes: Uint8Array;
+  /**
+   * Force the lazy `fetchSwig` to resolve so subsequent reads of
+   * `depositAddress` are populated. A no-op on an eagerly-attached
+   * account. Useful when the caller passed `confirm: false` to
+   * `createAccount` and wants to surface the inner address as soon as
+   * the wallet PDA is visible on-chain.
+   */
+  ready(): Promise<{ depositAddress: Address }>;
   /**
    * Send SOL from this account's `depositAddress` to `to`. Wraps the
    * system-program transfer in the swig sign CPI and broadcasts through
@@ -131,11 +148,58 @@ export interface PasskeyAccount {
 export async function attachAccount(
   params: AttachAccountParams,
 ): Promise<PasskeyAccount> {
-  const { client, wallet, signerLookup } = params;
+  const { client, wallet } = params;
   const swig =
     params.swig ?? (await fetchSwig(client.solanaRpc, wallet.address));
   const depositAddress = await getSwigWalletAddress(swig);
+  return buildPasskeyAccount({
+    ...params,
+    initialDepositAddress: depositAddress,
+  });
+}
+
+/**
+ * Internal — build a `PasskeyAccount` whose `fetchSwig` is deferred until
+ * the first method invocation. Used by `client.passkey.createAccount` when
+ * the caller opts out of confirmation via `confirm: false` so the
+ * just-broadcast wallet PDA isn't raced into a 404.
+ *
+ * The lazy resolution is memoized — only the first method call pays the
+ * `fetchSwig` round-trip; subsequent calls reuse the resolved
+ * `depositAddress`.
+ */
+export function attachAccountLazy(
+  params: AttachAccountParams,
+): PasskeyAccount {
+  return buildPasskeyAccount({ ...params, initialDepositAddress: undefined });
+}
+
+type BuildPasskeyAccountParams = AttachAccountParams & {
+  initialDepositAddress: Address | undefined;
+};
+
+function buildPasskeyAccount(params: BuildPasskeyAccountParams): PasskeyAccount {
+  const { client, wallet, signerLookup, initialDepositAddress } = params;
   const walletAddress = wallet.address;
+
+  let resolvedDepositAddress: Address | undefined = initialDepositAddress;
+  let pendingResolution: Promise<Address> | null = null;
+
+  const resolveDepositAddress = async (): Promise<Address> => {
+    if (resolvedDepositAddress !== undefined) return resolvedDepositAddress;
+    if (pendingResolution) return pendingResolution;
+    pendingResolution = (async () => {
+      const swig = await fetchSwig(client.solanaRpc, walletAddress);
+      const addr = await getSwigWalletAddress(swig);
+      resolvedDepositAddress = addr;
+      return addr;
+    })();
+    try {
+      return await pendingResolution;
+    } finally {
+      pendingResolution = null;
+    }
+  };
 
   const resolvePasskeySigner = (
     explicit: PasskeySigner | undefined,
@@ -170,6 +234,12 @@ export async function attachAccount(
       fetchSwig(client.solanaRpc, walletAddress),
       client.getFeePayer(),
     ]);
+    // Populate the lazy cache as a side effect of the read we already
+    // had to do — keeps `account.depositAddress` consistent without a
+    // second RPC round-trip.
+    if (resolvedDepositAddress === undefined) {
+      resolvedDepositAddress = await getSwigWalletAddress(currentSwig);
+    }
     const sendPayload = await buildAccountSendPayload({
       signWith: resolvedSignWith,
       instructions,
@@ -192,15 +262,22 @@ export async function attachAccount(
 
   return {
     address: walletAddress,
-    depositAddress,
+    get depositAddress() {
+      return resolvedDepositAddress;
+    },
     credentialId: wallet.credentialId,
     publicKeyBytes: wallet.publicKeyBytes,
+    async ready() {
+      const depositAddress = await resolveDepositAddress();
+      return { depositAddress };
+    },
     send,
-    transferSol({ to, lamports, signWith, confirm }) {
+    async transferSol({ to, lamports, signWith, confirm }) {
+      const from = await resolveDepositAddress();
       return send({
         signWith,
         instructions: [
-          getSwigTransferSolInstruction({ from: depositAddress, to, lamports }),
+          getSwigTransferSolInstruction({ from, to, lamports }),
         ],
         confirm,
       });

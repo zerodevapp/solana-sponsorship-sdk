@@ -21,7 +21,11 @@ import type {
 } from "../passkey/types.js";
 import { sponsorTransaction } from "../sponsorship.js";
 
-import { attachAccount, type PasskeyAccount } from "./account.js";
+import {
+  attachAccount,
+  attachAccountLazy,
+  type PasskeyAccount,
+} from "./account.js";
 // Type-only import — erased at compile time, no runtime cycle.
 import type { ZeroDevSponsorClient } from "./index.js";
 
@@ -39,8 +43,14 @@ export type CreateAccountParams = {
    * Wallet-creation confirmation gate. Defaults to `'confirmed'` polling
    * via `client.confirm` so subsequent on-chain reads (notably the
    * `fetchSwig` inside `attachAccount`) see the freshly-created PDA on
-   * real RPC. Pass `false` to skip confirmation entirely — caller must
-   * then call `client.confirm(signature)` themselves before any read.
+   * real RPC.
+   *
+   * Pass `false` to skip confirmation AND defer the post-broadcast
+   * `fetchSwig`. The returned `account.depositAddress` is `undefined`
+   * until the caller invokes any of `ready()`, `send`, `transferSol`,
+   * `createSession`, `exportSession`, or `importSession` — those methods
+   * lazy-attach on first call so a `confirm: false` opt-out never races
+   * `fetchSwig` into a 404 against the freshly-broadcast PDA.
    *
    * On confirmation failure or timeout a `WalletConfirmationError` is
    * thrown carrying the wallet `signature` + intended `walletAddress` so
@@ -80,10 +90,33 @@ export type CreateAccountWithSessionResult =
       sessionSignature: string;
     }
   | {
+      /**
+       * Wallet broadcast + confirmation succeeded; the session-creation
+       * step failed. `account` is the live `PasskeyAccount`, so the
+       * caller can retry via `account.createSession(...)`.
+       *
+       * Also used for confirmation-timeout (`WalletConfirmationError`
+       * kind: 'timeout') because the wallet MAY have landed — we just
+       * couldn't confirm. `account` is the best-effort attached account.
+       */
       kind: "session_failed";
       account: PasskeyAccount;
       walletSignature: string;
       sessionError: SessionBootstrapError;
+    }
+  | {
+      /**
+       * Wallet confirmation surfaced a hard failure
+       * (`WalletConfirmationError` kind: 'failed', e.g. swig program
+       * returned an InstructionError). The PDA almost certainly does
+       * NOT exist, so there is no `account` to expose. The caller can
+       * inspect `walletError` (which carries `signature` + `walletAddress`)
+       * to surface a clean error or retry with a different `walletId`.
+       */
+      kind: "wallet_failed";
+      walletSignature: string;
+      walletAddress: Address;
+      walletError: WalletConfirmationError;
     };
 
 export interface PasskeyNamespace {
@@ -140,6 +173,13 @@ export function createPasskeyNamespace(
       );
     }
 
+    // Prime the signer cache (and run the rpId/publicKeyBytes mismatch
+    // check) BEFORE any network side-effect so a `CredentialMismatchError`
+    // never costs the caller a sponsored swig broadcast that gets dropped
+    // on the floor. Doubles as the cache-prime so `account.createSession`
+    // (no explicit passkeySigner) resolves via the namespace lookup.
+    cacheSigner(params.credential);
+
     // Validate confirmation options *before* any network side-effect so
     // an invalid `confirm` config never costs the caller a sponsored tx.
     const confirmSettings =
@@ -182,25 +222,29 @@ export function createPasskeyNamespace(
       }
     }
 
-    // Prime the signer cache so `account.createSession({durationSlots})`
-    // (no explicit passkeySigner) resolves via the namespace lookup.
-    cacheSigner(params.credential);
-
-    const account = await attachAccount({
-      wallet: {
-        address: walletAddress,
-        credentialId: params.credential.credentialId,
-        publicKeyBytes: params.credential.publicKeyBytes,
-      },
-      client,
-      signerLookup,
-    });
+    const wallet = {
+      address: walletAddress,
+      credentialId: params.credential.credentialId,
+      publicKeyBytes: params.credential.publicKeyBytes,
+    };
+    // When the caller opted out of confirmation, defer the `fetchSwig`
+    // round-trip too — otherwise we'd just race the freshly-broadcast
+    // wallet PDA into a 404 here, defeating the opt-out. The shell
+    // account lazy-attaches on first send/transferSol/createSession/etc.
+    const account =
+      confirmSettings === null
+        ? attachAccountLazy({ wallet, client, signerLookup })
+        : await attachAccount({ wallet, client, signerLookup });
     return { account, signature };
   }
 
   async function attachAccountByAddress(
     params: AttachAccountByAddressParams,
   ): Promise<PasskeyAccount> {
+    // Run the cache mismatch check BEFORE any RPC so a stale credential
+    // never costs the caller a `fetchSwig` round-trip — symmetric with
+    // `createAccount`, where the check moves before the sponsored broadcast.
+    cacheSigner(params.credential);
     const swig = await fetchSwig(client.solanaRpc, params.walletAddress);
     const roles = swig.findRolesByAuthorityAddress(
       params.credential.publicKeyBytes,
@@ -211,7 +255,6 @@ export function createPasskeyNamespace(
         "no role found for supplied credential.publicKeyBytes",
       );
     }
-    cacheSigner(params.credential);
     // Thread the already-fetched swig through so the inner attachAccount
     // doesn't re-fetch (no wasted RPC round-trip, no TOCTOU window).
     return attachAccount({
@@ -280,14 +323,22 @@ export function createPasskeyNamespace(
       }
     } catch (e) {
       if (e instanceof WalletConfirmationError) {
-        // Wallet broadcast succeeded; on-chain confirmation timed out OR
-        // surfaced a failure. Symmetric with the session-failure branch:
-        // attempt to attach the account so the caller has the full
-        // PasskeyAccount surface (depositAddress, retry methods, etc.).
-        // If attach also fails (PDA not yet visible on the RPC), surface
-        // the SessionBootstrapError with the structured details inside —
-        // callers can read `sessionError.cause` for the original
-        // WalletConfirmationError, which carries `signature` + `walletAddress`.
+        // `kind: 'timeout'` — wallet MAY have landed; attempt best-effort
+        // attach and surface a `session_failed` (caller can keep retrying
+        // confirmation / session creation). `kind: 'failed'` — wallet
+        // definitely did NOT land (e.g. swig program InstructionError);
+        // surface a structured `wallet_failed` with the original error
+        // intact. Attaching in this branch would either error out (no
+        // PDA) or pin the type to a non-existent account — neither is
+        // useful to the caller.
+        if (e.kind === "failed") {
+          return {
+            kind: "wallet_failed",
+            walletSignature: e.signature,
+            walletAddress: e.walletAddress as Address,
+            walletError: e,
+          };
+        }
         let attached: PasskeyAccount | undefined;
         try {
           attached = await attachAccountByAddress({

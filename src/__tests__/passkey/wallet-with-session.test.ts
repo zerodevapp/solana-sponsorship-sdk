@@ -81,7 +81,10 @@ mock.module("@swig-wallet/kit", () => {
 });
 
 import { createZeroDevSponsorClient } from "../../client";
-import { SessionBootstrapError } from "../../passkey/errors";
+import {
+  SessionBootstrapError,
+  WalletConfirmationError,
+} from "../../passkey/errors";
 
 const TEST_BLOCKHASH = "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi";
 const WALLET_SIG = "w".repeat(64);
@@ -331,7 +334,7 @@ describe("client.passkey.createAccountWithSession", () => {
     expect(sessionInstructionCalls).toBe(0);
   });
 
-  it("returns kind=session_failed on explicit wallet creation transaction failures (wallet broadcast already happened — preserve recoverable state)", async () => {
+  it("returns kind=wallet_failed on explicit wallet creation transaction failures (PDA never landed — preserve walletError, no account)", async () => {
     setupHappyPath({
       signatureStatusesQueue: [
         {
@@ -347,12 +350,12 @@ describe("client.passkey.createAccountWithSession", () => {
       credential: { credentialId: new Uint8Array([1, 2, 3]), publicKeyBytes: pub, rpId: "t" },
       sessionDurationSlots: 1_000n,
     });
-    expect(result.kind).toBe("session_failed");
-    if (result.kind !== "session_failed") throw new Error("type narrowing");
+    expect(result.kind).toBe("wallet_failed");
+    if (result.kind !== "wallet_failed") throw new Error("type narrowing");
     expect(result.walletSignature).toBe(WALLET_SIG);
-    expect(result.account.address).toBeDefined();
-    expect(result.sessionError).toBeInstanceOf(SessionBootstrapError);
-    expect(result.sessionError.message).toMatch(/wallet creation/i);
+    expect(result.walletAddress).toBeDefined();
+    expect(result.walletError).toBeInstanceOf(WalletConfirmationError);
+    expect(result.walletError.kind).toBe("failed");
     expect(sessionInstructionCalls).toBe(0);
   });
 
