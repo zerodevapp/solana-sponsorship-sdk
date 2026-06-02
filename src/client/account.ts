@@ -75,25 +75,18 @@ export interface PasskeyAccount {
   readonly address: Address;
   /**
    * The inner address where funds actually live. Use this for "fund me"
-   * displays.
+   * displays. May be `undefined` until the first method call resolves it.
    *
-   * `undefined` when the account was created via
-   * `client.passkey.createAccount({confirm: false})` and no sponsor/send
-   * method has yet triggered the lazy attach. It is lazily resolved on the
-   * first call to `account.ready()`, `account.send()`, or
-   * `account.transferSol()`. `account.createSession()`,
-   * `account.exportSession()`, and `account.importSession()` do not require
-   * `depositAddress` and do not trigger resolution.
+   * @see CreateAccountParams.confirm for the lazy-attach contract.
    */
   readonly depositAddress: Address | undefined;
   readonly credentialId: Uint8Array;
   readonly publicKeyBytes: Uint8Array;
   /**
-   * Returns the resolved `depositAddress`. Triggers a `fetchSwig` if not
-   * yet resolved (after a `confirm: false` `createAccount`); otherwise
-   * returns the cached value with no RPC. Useful when the caller passed
-   * `confirm: false` to `createAccount` and wants to surface the inner
-   * address as soon as the wallet PDA is visible on-chain.
+   * Resolve and return `depositAddress`, triggering a single `fetchSwig`
+   * when it isn't already cached.
+   *
+   * @see CreateAccountParams.confirm for the lazy-attach contract.
    */
   ready(): Promise<{ depositAddress: Address }>;
   /**
@@ -131,22 +124,15 @@ export interface PasskeyAccount {
   send(params: AccountSendParams): Promise<AccountSendResult>;
   /**
    * Create a session keypair authorized to act on behalf of this account
-   * for `durationSlots` slots. Routes the sponsor fee-payer lookup through
-   * `client.getFeePayer()` so the client's cache is honored.
+   * for `durationSlots` slots. `passkeySigner` is optional — the account
+   * resolves it from the same per-credential cache that `client.passkey.*`
+   * primes. `confirm` defaults to `'confirmed'`; pass `false` to skip the
+   * confirmation poll. Throws `SessionConfirmationError` on failure /
+   * timeout.
    *
-   * `passkeySigner` is optional. When omitted, the account looks up the
-   * signer from the `client.passkey` namespace cache via the credential id
-   * the account was attached with — primed by `client.passkey.createAccount`
-   * and `client.passkey.attachAccount`. If the cache has no entry, an
-   * actionable error is thrown asking the caller to pass `passkeySigner`
-   * explicitly or attach via `client.passkey.attachAccount`.
-   *
-   * `confirm` defaults to `'confirmed'` — the returned session is
-   * guaranteed queryable on-chain so the next `account.send({signWith:
-   * session, ...})` won't race the broadcast. Pass `confirm: false` to skip
-   * the confirmation poll; the caller then takes responsibility for
-   * confirming the returned `signature` before use. Throws
-   * `SessionConfirmationError` on confirmation failure / timeout.
+   * @see CreateAccountParams.confirm for the lazy-attach contract that
+   *   governs this method's interaction with `confirm: false` creation
+   *   flows (this method does NOT trigger lazy resolution).
    */
   createSession(params: {
     durationSlots: bigint;

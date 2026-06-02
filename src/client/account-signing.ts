@@ -7,7 +7,11 @@ import { getSignInstructions } from "@swig-wallet/kit";
 import type { KitInstruction, SigningFn, Swig } from "@swig-wallet/lib";
 
 import { SessionExpiredError } from "../passkey/errors.js";
-import { requireDirectPasskeyRoleId } from "../passkey/role.js";
+import { bytesEqual } from "../passkey/extract.js";
+import {
+  requireDirectPasskeyRoleId,
+  selectExactlyOneRole,
+} from "../passkey/role.js";
 import {
   assertInstructionsOnlyRequireSponsorSignature,
 } from "../passkey/signature-requirements.js";
@@ -174,16 +178,11 @@ function assertPasskeySignerMatchesWallet(
 function selectSingleNonSessionRole<
   TRole extends { id: number; isSessionBased: () => boolean },
 >(roles: TRole[], description: string): TRole {
+  // Filter first, then delegate to the shared `selectExactlyOneRole` so the
+  // "no X found" / "expected exactly one X" error wording stays in lockstep
+  // with `requireDirectPasskeyRoleId` / `requireSessionPasskeyRoleId`.
   const nonSessionRoles = roles.filter((role) => !role.isSessionBased());
-  if (nonSessionRoles.length === 0) {
-    throw new Error(`no ${description} found`);
-  }
-  if (nonSessionRoles.length > 1) {
-    throw new Error(
-      `expected exactly one ${description}, got ${nonSessionRoles.length}`,
-    );
-  }
-  return nonSessionRoles[0];
+  return selectExactlyOneRole(nonSessionRoles, description);
 }
 
 async function getAccountSignInstructions(
@@ -198,9 +197,4 @@ async function getAccountSignInstructions(
     false,
     options,
   )) as IInstruction[];
-}
-
-function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
-  if (a.length !== b.length) return false;
-  return a.every((byte, index) => byte === b[index]);
 }

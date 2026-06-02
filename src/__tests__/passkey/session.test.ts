@@ -1,173 +1,51 @@
 import { describe, it, expect, beforeEach, afterEach, mock } from "bun:test";
 import {
-  address,
-  getAddressDecoder,
   type Address,
   generateKeyPairSigner,
 } from "@solana/kit";
 
 import { testPasskeyKeypair } from "./helpers";
+import {
+  buildSwigKitMockFactory,
+  DEFAULT_WALLET_SIGNATURE,
+  installFetchHarness,
+  type FakeRole,
+  type HarnessHandle,
+} from "../helpers/client-harness";
 
 // =========================================================================
-// Module-level stubs for @swig-wallet/kit. Variant of the passkey-namespace
-// boilerplate that exposes the args passed into getCreateSessionInstructions
-// so the per-call assertions (parent role id, session pubkey, duration,
-// payer, currentSlot, signingFn) can be inspected.
+// Module-level @swig-wallet/kit stub. Knobs are mutated per-test via
+// `setKnobs(...)`. `onGetCreateSessionInstructions` exposes the args
+// passed into `getCreateSessionInstructions` for the per-call assertions
+// (parent role id, session pubkey, duration, payer, currentSlot, signingFn).
 // =========================================================================
-const SWIG_PROGRAM = address("swigypWHEksbC64pWKwah1WTeh9JXwx8H1rJHLdbQMB");
-const DEPOSIT_ADDR = address("SysvarRent111111111111111111111111111111111");
+const DEFAULT_ROLES: FakeRole[] = [{ id: 0, isSessionBased: () => true }];
 
-type FakeRole = { id: number; isSessionBased: () => boolean };
-type FakeSwig = {
-  findRolesByAuthorityAddress: (pubkey: Uint8Array) => FakeRole[];
-  findRoleBySessionKey: (sessionKey: Address) => FakeRole | null;
-  findRolesByEd25519SignerPk: () => FakeRole[];
-};
-
-// Tests update these between cases. The mock factory reads them at call time
-// so per-test state flows through without re-mocking the module.
-let stubSwig: FakeSwig = {
-  findRolesByAuthorityAddress: () => [
-    { id: 0, isSessionBased: () => true },
-  ],
-  findRoleBySessionKey: () => null,
-  findRolesByEd25519SignerPk: () => [],
-};
 let getCreateSessionArgs: unknown[] = [];
-
-mock.module("@swig-wallet/kit", () => {
-  const stubBuilder = {
-    addAuthority(_authorityInfo: any) {
-      return stubBuilder;
-    },
-    getInstructions: async () => [
-      {
-        programAddress: SWIG_PROGRAM,
-        accounts: [],
-        data: new Uint8Array([0x42]),
-      },
-    ],
-  };
-
-  return {
-    get SWIG_PROGRAM_ADDRESS() {
-      return SWIG_PROGRAM;
-    },
-    AddMultipleAuthoritiesInstructionBuilder: {
-      withCreateSwigInstruction(_args: any) {
-        return stubBuilder;
-      },
-    },
-    findSwigPda: async (id: Uint8Array) => {
-      const bytes = new Uint8Array(32);
-      bytes.set(id.subarray(0, 32));
-      return getAddressDecoder().decode(bytes);
-    },
-    fetchSwig: async () => stubSwig,
-    getSwigWalletAddress: async () => DEPOSIT_ADDR,
-    getCreateSessionInstructions: async (
-      swig: unknown,
-      parentRoleId: number,
-      sessionKey: Address,
-      duration: bigint,
-      options: unknown,
-    ) => {
-      getCreateSessionArgs = [swig, parentRoleId, sessionKey, duration, options];
-      return [
-        {
-          programAddress: SWIG_PROGRAM,
-          accounts: [],
-          data: new Uint8Array([0xcd]),
-        },
-      ];
-    },
-    getSignInstructions: async () => [],
-  };
+const swigMock = buildSwigKitMockFactory({
+  rolesByAuthority: DEFAULT_ROLES,
+  onGetCreateSessionInstructions: (args) => {
+    getCreateSessionArgs = args;
+  },
 });
+mock.module("@swig-wallet/kit", swigMock.factory);
 
 import { createZeroDevSponsorClient } from "../../client";
 
-const TEST_BLOCKHASH = "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi";
-const TEST_SIGNATURE = "1".repeat(64);
+const TEST_SIGNATURE = DEFAULT_WALLET_SIGNATURE;
 let TEST_FEE_PAYER: Address;
-let SESSION_SIGNATURE = TEST_SIGNATURE;
+let harness: HarnessHandle | undefined;
 
 function setupHappyPath(opts: { currentSlot?: number; sessionSignature?: string } = {}) {
-  const currentSlot = opts.currentSlot ?? 100;
-  if (opts.sessionSignature) SESSION_SIGNATURE = opts.sessionSignature;
-  let sponsorCalls = 0;
-  const fetchMock = mock(
-    async (_url: RequestInfo | URL, init?: RequestInit) => {
-      const body = JSON.parse((init?.body as string) || "{}");
-
-      if (body.method === "zd_getFeePayer") {
-        return new Response(
-          JSON.stringify({
-            jsonrpc: "2.0",
-            id: body.id,
-            result: { feePayer: TEST_FEE_PAYER },
-          }),
-        );
-      }
-      if (body.method === "zd_sponsorSolanaTransaction") {
-        sponsorCalls++;
-        // First sponsor call funds the wallet creation tx; subsequent calls
-        // (session) get the configurable signature so tests can match on it.
-        return new Response(
-          JSON.stringify({
-            jsonrpc: "2.0",
-            id: body.id,
-            result: {
-              signature: sponsorCalls === 1 ? TEST_SIGNATURE : SESSION_SIGNATURE,
-              feePayer: TEST_FEE_PAYER,
-              fee: 5000,
-              message: "encodedWireTx",
-            },
-          }),
-        );
-      }
-      if (body.method === "getLatestBlockhash") {
-        return new Response(
-          JSON.stringify({
-            jsonrpc: "2.0",
-            id: body.id,
-            result: {
-              context: { slot: currentSlot },
-              value: {
-                blockhash: TEST_BLOCKHASH,
-                lastValidBlockHeight: 100,
-              },
-            },
-          }),
-        );
-      }
-      if (body.method === "getSlot") {
-        return new Response(
-          JSON.stringify({ jsonrpc: "2.0", id: body.id, result: currentSlot }),
-        );
-      }
-      if (body.method === "getSignatureStatuses") {
-        return new Response(
-          JSON.stringify({
-            jsonrpc: "2.0",
-            id: body.id,
-            result: {
-              context: { slot: currentSlot },
-              value: [{ confirmationStatus: "confirmed", err: null }],
-            },
-          }),
-        );
-      }
-      return new Response(
-        JSON.stringify({
-          jsonrpc: "2.0",
-          id: body.id,
-          error: { code: -32601, message: `Method not found: ${body.method}` },
-        }),
-      );
-    },
-  );
-  globalThis.fetch = fetchMock as typeof fetch;
+  // The original mock returned the 1st sponsor call as the wallet sig and the
+  // 2nd as the session sig (configurable). The shared harness already wires
+  // walletSignature for call #1 and sessionSignature for call #2.
+  harness = installFetchHarness({
+    feePayer: TEST_FEE_PAYER,
+    currentSlot: opts.currentSlot ?? 100,
+    walletSignature: TEST_SIGNATURE,
+    sessionSignature: opts.sessionSignature ?? TEST_SIGNATURE,
+  });
 }
 
 function makeClient() {
@@ -191,23 +69,21 @@ async function makeAccount(opts: { credentialId?: Uint8Array } = {}) {
   return account;
 }
 
-let originalFetch: typeof globalThis.fetch;
 beforeEach(async () => {
-  originalFetch = globalThis.fetch;
+  swigMock.reset();
   getCreateSessionArgs = [];
-  SESSION_SIGNATURE = TEST_SIGNATURE;
-  stubSwig = {
-    findRolesByAuthorityAddress: () => [
-      { id: 0, isSessionBased: () => true },
-    ],
-    findRoleBySessionKey: () => null,
-    findRolesByEd25519SignerPk: () => [],
-  };
+  swigMock.setKnobs({
+    rolesByAuthority: DEFAULT_ROLES,
+    onGetCreateSessionInstructions: (args) => {
+      getCreateSessionArgs = args;
+    },
+  });
   const sponsorKp = await generateKeyPairSigner();
   TEST_FEE_PAYER = sponsorKp.address;
 });
 afterEach(() => {
-  globalThis.fetch = originalFetch;
+  harness?.restore();
+  harness = undefined;
 });
 
 describe("account.createSession", () => {
@@ -228,13 +104,12 @@ describe("account.createSession", () => {
 
   it("calls getCreateSessionInstructions with parent role id, session pubkey, duration, sponsor as payer", async () => {
     setupHappyPath({ currentSlot: 100 });
-    stubSwig = {
-      findRolesByAuthorityAddress: () => [
-        { id: 4, isSessionBased: () => true },
-      ],
-      findRoleBySessionKey: () => null,
-      findRolesByEd25519SignerPk: () => [],
-    };
+    swigMock.setKnobs({
+      rolesByAuthority: [{ id: 4, isSessionBased: () => true }],
+      onGetCreateSessionInstructions: (args) => {
+        getCreateSessionArgs = args;
+      },
+    });
     const account = await makeAccount();
     const result = await account.createSession({ durationSlots: 1_500n });
 
@@ -256,14 +131,15 @@ describe("account.createSession", () => {
 
   it("uses the session-backed passkey role when direct and session roles both match", async () => {
     setupHappyPath({ currentSlot: 100 });
-    stubSwig = {
-      findRolesByAuthorityAddress: () => [
+    swigMock.setKnobs({
+      rolesByAuthority: [
         { id: 4, isSessionBased: () => false },
         { id: 5, isSessionBased: () => true },
       ],
-      findRoleBySessionKey: () => null,
-      findRolesByEd25519SignerPk: () => [],
-    };
+      onGetCreateSessionInstructions: (args) => {
+        getCreateSessionArgs = args;
+      },
+    });
     const account = await makeAccount();
     await account.createSession({ durationSlots: 1_500n });
 
@@ -294,11 +170,12 @@ describe("account.createSession", () => {
     const account = await makeAccount();
     // Drop all matching roles BEFORE the session call. createAccount cached
     // the signer already; the session-side fetchSwig will see empty roles.
-    stubSwig = {
-      findRolesByAuthorityAddress: () => [],
-      findRoleBySessionKey: () => null,
-      findRolesByEd25519SignerPk: () => [],
-    };
+    swigMock.setKnobs({
+      rolesByAuthority: [],
+      onGetCreateSessionInstructions: (args) => {
+        getCreateSessionArgs = args;
+      },
+    });
     await expect(
       account.createSession({ durationSlots: 1_000n }),
     ).rejects.toThrow(/no session passkey role/i);

@@ -8,7 +8,7 @@ import {
   SessionBootstrapError,
   WalletConfirmationError,
 } from "../passkey/errors.js";
-import { hexCredentialId } from "../passkey/extract.js";
+import { bytesEqual, hexCredentialId } from "../passkey/extract.js";
 import {
   buildCreateMultiAuthoritySwigTx,
   type AuthorityKind,
@@ -421,9 +421,4 @@ export function createPasskeyNamespace(
     createAccountWithSession,
     _signerCache: signerCache,
   };
-}
-
-function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
-  if (a.length !== b.length) return false;
-  return a.every((byte, index) => byte === b[index]);
 }

@@ -46,14 +46,12 @@ export type CreateSessionInternalParams = {
     "sponsorshipRpc" | "solanaRpc" | "getFeePayer" | "confirm"
   >;
   /**
-   * Confirmation level for the session-create broadcast.
-   * - Default: `'confirmed'` — `account.createSession` resolves only after
-   *   the session role is queryable on the supplied `solanaRpc`. Subsequent
-   *   `account.send({signWith: session})` calls won't race the broadcast.
-   * - `false` — skip the confirmation poll entirely; the returned session
-   *   may not yet be usable. The caller is responsible for polling
-   *   `client.confirm(signature, ...)` before any session-signed send.
-   * - Object — passed through to `client.confirm(signature, opts)`.
+   * Confirmation gate for the session-create broadcast. Defaults to
+   * `'confirmed'`; pass `false` to skip the poll (caller takes
+   * responsibility for confirming the returned `signature` before use).
+   *
+   * @see CreateAccountParams.confirm — the same contract applies here for
+   *   session-create timing relative to subsequent session-signed sends.
    */
   confirm?: SignatureConfirmationOptions | false;
 };

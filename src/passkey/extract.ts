@@ -56,3 +56,13 @@ export function hexCredentialId(credentialId: Uint8Array): string {
   for (const b of credentialId) out += b.toString(16).padStart(2, "0");
   return out;
 }
+
+/**
+ * Internal — constant-shape byte-array equality. Used by passkey-namespace
+ * (signer cache mismatch checks) and account-signing (passkey signer ↔
+ * wallet match assertion).
+ */
+export function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  return a.every((byte, index) => byte === b[index]);
+}

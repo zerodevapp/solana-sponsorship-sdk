@@ -1,48 +1,28 @@
 import { describe, it, expect, beforeEach, afterEach, mock } from "bun:test";
 import {
-  address,
   type Address,
+  address,
   generateKeyPairSigner,
-  type IInstruction,
 } from "@solana/kit";
 
 import { testPasskeyKeypair } from "../passkey/helpers";
+import {
+  buildSwigKitMockFactory,
+  DEFAULT_WALLET_SIGNATURE,
+  installFetchHarness,
+  type HarnessHandle,
+} from "../helpers/client-harness";
 
 // =========================================================================
-// Module-level stubs for @swig-wallet/kit.
-// The stub `findRolesByAuthorityAddress` returns a single session-based
-// role so requireSessionPasskeyRoleId resolves cleanly.
+// Module-level @swig-wallet/kit stub. `mock.module` runs at module load,
+// so the factory has to be wired up here; per-test knobs are pushed in
+// via `setKnobs(...)` in `beforeEach`. Default knobs return a single
+// session-based role so `requireSessionPasskeyRoleId` resolves cleanly.
 // =========================================================================
-const DEPOSIT_ADDR = address("SysvarRent111111111111111111111111111111111");
-const SWIG_PROGRAM = address("swigypWHEksbC64pWKwah1WTeh9JXwx8H1rJHLdbQMB");
-
-let createSessionInstructionCalls = 0;
-
-mock.module("@swig-wallet/kit", () => {
-  return {
-    get SWIG_PROGRAM_ADDRESS() {
-      return SWIG_PROGRAM;
-    },
-    fetchSwig: async () => ({
-      findRolesByAuthorityAddress: () => [
-        { id: 0, isSessionBased: () => true },
-      ],
-      findRoleBySessionKey: () => null,
-      findRolesByEd25519SignerPk: () => [],
-    }),
-    getSwigWalletAddress: async () => DEPOSIT_ADDR,
-    getCreateSessionInstructions: async () => {
-      createSessionInstructionCalls++;
-      const ix: IInstruction = {
-        programAddress: SWIG_PROGRAM,
-        accounts: [],
-        data: new Uint8Array([0xcd]),
-      };
-      return [ix];
-    },
-    getSignInstructions: async () => [],
-  };
+const swigMock = buildSwigKitMockFactory({
+  rolesByAuthority: [{ id: 0, isSessionBased: () => true }],
 });
+mock.module("@swig-wallet/kit", swigMock.factory);
 
 import { attachAccount } from "../../client/account";
 import { createZeroDevSponsorClient } from "../../client";
@@ -52,10 +32,10 @@ import type {
   PasskeyWallet,
 } from "../../passkey/types";
 
-const TEST_BLOCKHASH = "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi";
-const TEST_SIGNATURE = "1".repeat(64);
+const TEST_SIGNATURE = DEFAULT_WALLET_SIGNATURE;
 const WALLET_ADDR = address("So11111111111111111111111111111111111111112");
 let TEST_FEE_PAYER: Address;
+let harness: HarnessHandle | undefined;
 
 function makeWallet(pub: Uint8Array): PasskeyWallet {
   return {
@@ -80,93 +60,6 @@ function makePasskeySigner(publicKeyBytes: Uint8Array): PasskeySigner {
   };
 }
 
-type SponsoredCall = { method: string; params: unknown[] };
-
-function setupHappyPath(opts: { currentSlot?: number } = {}) {
-  const calls: SponsoredCall[] = [];
-  const currentSlot = opts.currentSlot ?? 100;
-
-  const fetchMock = mock(
-    async (_url: RequestInfo | URL, init?: RequestInit) => {
-      const body = JSON.parse((init?.body as string) || "{}");
-      calls.push({ method: body.method, params: body.params });
-
-      if (body.method === "zd_getFeePayer") {
-        return new Response(
-          JSON.stringify({
-            jsonrpc: "2.0",
-            id: body.id,
-            result: { feePayer: TEST_FEE_PAYER },
-          }),
-        );
-      }
-      if (body.method === "zd_sponsorSolanaTransaction") {
-        return new Response(
-          JSON.stringify({
-            jsonrpc: "2.0",
-            id: body.id,
-            result: {
-              signature: TEST_SIGNATURE,
-              feePayer: TEST_FEE_PAYER,
-              fee: 5000,
-              message: "encodedWireTx",
-            },
-          }),
-        );
-      }
-      if (body.method === "getLatestBlockhash") {
-        return new Response(
-          JSON.stringify({
-            jsonrpc: "2.0",
-            id: body.id,
-            result: {
-              context: { slot: currentSlot },
-              value: {
-                blockhash: TEST_BLOCKHASH,
-                lastValidBlockHeight: 100,
-              },
-            },
-          }),
-        );
-      }
-      if (body.method === "getSlot") {
-        return new Response(
-          JSON.stringify({ jsonrpc: "2.0", id: body.id, result: currentSlot }),
-        );
-      }
-      if (body.method === "getSignatureStatuses") {
-        // Mock instant `confirmed` so account.createSession's new
-        // confirmation gate returns immediately.
-        return new Response(
-          JSON.stringify({
-            jsonrpc: "2.0",
-            id: body.id,
-            result: {
-              context: { slot: currentSlot },
-              value: [
-                {
-                  confirmationStatus: "confirmed",
-                  err: null,
-                  slot: currentSlot,
-                },
-              ],
-            },
-          }),
-        );
-      }
-      return new Response(
-        JSON.stringify({
-          jsonrpc: "2.0",
-          id: body.id,
-          error: { code: -32601, message: `Method not found: ${body.method}` },
-        }),
-      );
-    },
-  );
-  globalThis.fetch = fetchMock as typeof fetch;
-  return { calls };
-}
-
 function makeClient() {
   return createZeroDevSponsorClient({
     projectId: "abc",
@@ -174,20 +67,25 @@ function makeClient() {
   });
 }
 
-let originalFetch: typeof globalThis.fetch;
 beforeEach(async () => {
-  originalFetch = globalThis.fetch;
+  swigMock.reset();
+  swigMock.setKnobs({
+    rolesByAuthority: [{ id: 0, isSessionBased: () => true }],
+  });
   const sponsorKp = await generateKeyPairSigner();
   TEST_FEE_PAYER = sponsorKp.address;
-  createSessionInstructionCalls = 0;
 });
 afterEach(() => {
-  globalThis.fetch = originalFetch;
+  harness?.restore();
+  harness = undefined;
 });
 
 describe("account.createSession", () => {
   it("honors the client fee-payer cache (no zd_getFeePayer per session create after warm)", async () => {
-    const { calls } = setupHappyPath();
+    harness = installFetchHarness({
+      feePayer: TEST_FEE_PAYER,
+      currentSlot: 100,
+    });
     const client = makeClient();
     const pub = testPasskeyKeypair().publicKey;
     const account = await attachAccount({
@@ -199,14 +97,16 @@ describe("account.createSession", () => {
     await account.createSession({ durationSlots: 1_000n, passkeySigner });
     await account.createSession({ durationSlots: 1_000n, passkeySigner });
 
-    const feePayerCalls = calls.filter((c) => c.method === "zd_getFeePayer");
     // Cache TTL is 5 minutes; the second create must hit cache.
-    expect(feePayerCalls.length).toBeLessThanOrEqual(1);
-    expect(createSessionInstructionCalls).toBe(2);
+    expect(harness.countCalls("zd_getFeePayer")).toBeLessThanOrEqual(1);
+    expect(swigMock.counters.getCreateSessionInstructionsCalls).toBe(2);
   });
 
   it("rejects durationSlots > MAX_SESSION_SLOTS", async () => {
-    setupHappyPath();
+    harness = installFetchHarness({
+      feePayer: TEST_FEE_PAYER,
+      currentSlot: 100,
+    });
     const client = makeClient();
     const pub = testPasskeyKeypair().publicKey;
     const account = await attachAccount({
@@ -224,7 +124,10 @@ describe("account.createSession", () => {
   });
 
   it("rejects durationSlots <= 0 (zero/negative produces a session that's expired on creation)", async () => {
-    setupHappyPath();
+    harness = installFetchHarness({
+      feePayer: TEST_FEE_PAYER,
+      currentSlot: 100,
+    });
     const client = makeClient();
     const pub = testPasskeyKeypair().publicKey;
     const account = await attachAccount({
@@ -242,7 +145,10 @@ describe("account.createSession", () => {
   });
 
   it("returns { session, signature } shape with the expected fields", async () => {
-    setupHappyPath({ currentSlot: 500 });
+    harness = installFetchHarness({
+      feePayer: TEST_FEE_PAYER,
+      currentSlot: 500,
+    });
     const client = makeClient();
     const pub = testPasskeyKeypair().publicKey;
     const account = await attachAccount({
@@ -266,74 +172,11 @@ describe("account.createSession", () => {
     // Status mock returns null (still pending) on the first poll, then
     // confirmed — the createSession promise should not resolve until the
     // confirmation poll observes 'confirmed'.
-    let statusPollCount = 0;
-    const fetchMock = mock(
-      async (_url: RequestInfo | URL, init?: RequestInit) => {
-        const body = JSON.parse((init?.body as string) || "{}");
-        if (body.method === "zd_getFeePayer") {
-          return new Response(
-            JSON.stringify({
-              jsonrpc: "2.0",
-              id: body.id,
-              result: { feePayer: TEST_FEE_PAYER },
-            }),
-          );
-        }
-        if (body.method === "zd_sponsorSolanaTransaction") {
-          return new Response(
-            JSON.stringify({
-              jsonrpc: "2.0",
-              id: body.id,
-              result: {
-                signature: TEST_SIGNATURE,
-                feePayer: TEST_FEE_PAYER,
-                fee: 5000,
-                message: "encodedWireTx",
-              },
-            }),
-          );
-        }
-        if (body.method === "getLatestBlockhash") {
-          return new Response(
-            JSON.stringify({
-              jsonrpc: "2.0",
-              id: body.id,
-              result: {
-                context: { slot: 500 },
-                value: { blockhash: TEST_BLOCKHASH, lastValidBlockHeight: 100 },
-              },
-            }),
-          );
-        }
-        if (body.method === "getSlot") {
-          return new Response(
-            JSON.stringify({ jsonrpc: "2.0", id: body.id, result: 500 }),
-          );
-        }
-        if (body.method === "getSignatureStatuses") {
-          statusPollCount++;
-          const status =
-            statusPollCount === 1
-              ? null
-              : { confirmationStatus: "confirmed", err: null, slot: 500 };
-          return new Response(
-            JSON.stringify({
-              jsonrpc: "2.0",
-              id: body.id,
-              result: { context: { slot: 500 }, value: [status] },
-            }),
-          );
-        }
-        return new Response(
-          JSON.stringify({
-            jsonrpc: "2.0",
-            id: body.id,
-            error: { code: -32601, message: `Method not found: ${body.method}` },
-          }),
-        );
-      },
-    );
-    globalThis.fetch = fetchMock as typeof fetch;
+    harness = installFetchHarness({
+      feePayer: TEST_FEE_PAYER,
+      currentSlot: 500,
+      statusQueue: [null, { confirmationStatus: "confirmed", err: null }],
+    });
 
     const client = makeClient();
     const pub = testPasskeyKeypair().publicKey;
@@ -348,73 +191,16 @@ describe("account.createSession", () => {
       passkeySigner,
       confirm: { intervalMs: 0, maxAttempts: 5 },
     });
-    expect(statusPollCount).toBeGreaterThanOrEqual(2);
+    expect(harness.countCalls("getSignatureStatuses")).toBeGreaterThanOrEqual(2);
   });
 
   it("throws SessionConfirmationError on confirmation timeout (kind: 'timeout')", async () => {
-    const fetchMock = mock(
-      async (_url: RequestInfo | URL, init?: RequestInit) => {
-        const body = JSON.parse((init?.body as string) || "{}");
-        if (body.method === "zd_getFeePayer") {
-          return new Response(
-            JSON.stringify({
-              jsonrpc: "2.0",
-              id: body.id,
-              result: { feePayer: TEST_FEE_PAYER },
-            }),
-          );
-        }
-        if (body.method === "zd_sponsorSolanaTransaction") {
-          return new Response(
-            JSON.stringify({
-              jsonrpc: "2.0",
-              id: body.id,
-              result: {
-                signature: TEST_SIGNATURE,
-                feePayer: TEST_FEE_PAYER,
-                fee: 5000,
-                message: "encodedWireTx",
-              },
-            }),
-          );
-        }
-        if (body.method === "getLatestBlockhash") {
-          return new Response(
-            JSON.stringify({
-              jsonrpc: "2.0",
-              id: body.id,
-              result: {
-                context: { slot: 500 },
-                value: { blockhash: TEST_BLOCKHASH, lastValidBlockHeight: 100 },
-              },
-            }),
-          );
-        }
-        if (body.method === "getSlot") {
-          return new Response(
-            JSON.stringify({ jsonrpc: "2.0", id: body.id, result: 500 }),
-          );
-        }
-        if (body.method === "getSignatureStatuses") {
-          // Always pending → exhausts maxAttempts → timeout.
-          return new Response(
-            JSON.stringify({
-              jsonrpc: "2.0",
-              id: body.id,
-              result: { context: { slot: 500 }, value: [null] },
-            }),
-          );
-        }
-        return new Response(
-          JSON.stringify({
-            jsonrpc: "2.0",
-            id: body.id,
-            error: { code: -32601, message: `Method not found: ${body.method}` },
-          }),
-        );
-      },
-    );
-    globalThis.fetch = fetchMock as typeof fetch;
+    harness = installFetchHarness({
+      feePayer: TEST_FEE_PAYER,
+      currentSlot: 500,
+      // Always pending → exhausts maxAttempts → timeout.
+      statusQueue: [null],
+    });
 
     const client = makeClient();
     const pub = testPasskeyKeypair().publicKey;
@@ -438,7 +224,10 @@ describe("account.createSession", () => {
   });
 
   it("opts out of confirmation when confirm: false (no getSignatureStatuses call)", async () => {
-    const { calls } = setupHappyPath({ currentSlot: 500 });
+    harness = installFetchHarness({
+      feePayer: TEST_FEE_PAYER,
+      currentSlot: 500,
+    });
     const client = makeClient();
     const pub = testPasskeyKeypair().publicKey;
     const account = await attachAccount({
@@ -452,9 +241,7 @@ describe("account.createSession", () => {
       passkeySigner,
       confirm: false,
     });
-    const statusCalls = calls.filter(
-      (c) => c.method === "getSignatureStatuses",
-    );
-    expect(statusCalls.length).toBe(0);
+    expect(harness.countCalls("getSignatureStatuses")).toBe(0);
   });
 });
+

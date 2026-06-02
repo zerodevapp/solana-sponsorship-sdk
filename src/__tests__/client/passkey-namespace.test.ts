@@ -1,107 +1,36 @@
 import { describe, it, expect, beforeEach, afterEach, mock } from "bun:test";
 import {
   address,
-  getAddressDecoder,
   type Address,
   generateKeyPairSigner,
 } from "@solana/kit";
 
 import { testPasskeyKeypair } from "../passkey/helpers";
+import {
+  buildSwigKitMockFactory,
+  DEFAULT_SESSION_SIGNATURE,
+  DEFAULT_WALLET_SIGNATURE,
+  installFetchHarness,
+  type FakeRole,
+  type HarnessHandle,
+  type HarnessKnobs,
+} from "../helpers/client-harness";
 
 // =========================================================================
-// Module-level stubs for @swig-wallet/kit. Mocks BOTH the multi-authority
-// builder (used by createAccount) AND fetchSwig/getCreateSessionInstructions
-// (used by attachAccount / account.createSession). Self-sufficient so it
-// doesn't break sibling test files when the bun module-mock global runs.
+// Module-level @swig-wallet/kit stub. Bun's `mock.module` runs at module
+// load time, so the factory is wired here; per-test knobs (roles, session
+// failure flags, lazy-attach session-role resolution) are pushed via
+// `setKnobs(...)` in `beforeEach` and individual tests.
 // =========================================================================
-const DEPOSIT_ADDR = address("SysvarRent111111111111111111111111111111111");
-const SWIG_PROGRAM = address("swigypWHEksbC64pWKwah1WTeh9JXwx8H1rJHLdbQMB");
-
-let builderCalls = 0;
-let addAuthorityCalls = 0;
-let getInstructionsCalls = 0;
-let lastWithCreateArgs: any = null;
-let stubRolesForAttach: Array<{ id: number; isSessionBased: () => boolean }> = [
+const DEFAULT_ROLES_FOR_ATTACH: FakeRole[] = [
   { id: 0, isSessionBased: () => true },
   { id: 1, isSessionBased: () => false },
 ];
-let sessionShouldFail = false;
-let sessionInstructionCalls = 0;
-let fetchSwigCalls = 0;
-// When true, `findRoleBySessionKey` returns a stub role so session-signed
-// `account.send` / `account.transferSol` can complete past role selection
-// (used by lazy-attach tests that don't care about the full send path).
-let resolveSessionRole = false;
 
-mock.module("@swig-wallet/kit", () => {
-  const stubBuilder = {
-    addAuthority(_authorityInfo: any, _actions: any) {
-      addAuthorityCalls++;
-      return stubBuilder;
-    },
-    getInstructions: async () => {
-      getInstructionsCalls++;
-      return [
-        {
-          programAddress: SWIG_PROGRAM,
-          accounts: [],
-          data: new Uint8Array([0x42, addAuthorityCalls + 1]),
-        },
-      ];
-    },
-  };
-
-  return {
-    get SWIG_PROGRAM_ADDRESS() {
-      return SWIG_PROGRAM;
-    },
-    AddMultipleAuthoritiesInstructionBuilder: {
-      withCreateSwigInstruction(args: any) {
-        builderCalls++;
-        lastWithCreateArgs = args;
-        return stubBuilder;
-      },
-    },
-    findSwigPda: async (id: Uint8Array) => {
-      const bytes = new Uint8Array(32);
-      bytes.set(id.subarray(0, 32));
-      return getAddressDecoder().decode(bytes);
-    },
-    fetchSwig: async () => {
-      fetchSwigCalls++;
-      return {
-        findRolesByAuthorityAddress: () => stubRolesForAttach,
-        findRoleBySessionKey: () =>
-          resolveSessionRole ? { id: 0, isSessionBased: () => true } : null,
-        findRolesByEd25519SignerPk: () => [],
-      };
-    },
-    getSwigWalletAddress: async () => DEPOSIT_ADDR,
-    getCreateSessionInstructions: async () => {
-      sessionInstructionCalls++;
-      if (sessionShouldFail) {
-        throw new Error("upstream simulated session failure");
-      }
-      return [
-        {
-          programAddress: SWIG_PROGRAM,
-          accounts: [],
-          data: new Uint8Array([0xcd]),
-        },
-      ];
-    },
-    // Returns a single swig-program CPI with no extra signers — enough for
-    // the lazy-attach tests that drive `account.send` / `account.transferSol`
-    // past role selection and into `sponsorAndSend`.
-    getSignInstructions: async () => [
-      {
-        programAddress: SWIG_PROGRAM,
-        accounts: [],
-        data: new Uint8Array([0xfe]),
-      },
-    ],
-  };
+const swigMock = buildSwigKitMockFactory({
+  rolesByAuthority: DEFAULT_ROLES_FOR_ATTACH,
 });
+mock.module("@swig-wallet/kit", swigMock.factory);
 
 import { createZeroDevSponsorClient } from "../../client";
 import { hexCredentialId } from "../../passkey/extract";
@@ -112,127 +41,18 @@ import {
   WalletConfirmationError,
 } from "../../passkey/errors";
 
-const TEST_BLOCKHASH = "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi";
-const TEST_SIGNATURE = "1".repeat(64);
+const WALLET_SIGNATURE = DEFAULT_WALLET_SIGNATURE;
+const SESSION_SIGNATURE = DEFAULT_SESSION_SIGNATURE;
 let TEST_FEE_PAYER: Address;
+let harness: HarnessHandle | undefined;
 
-type SponsoredCall = { method: string; params: unknown[] };
-
-function setupHappyPath(opts: {
-  currentSlot?: number;
-  signatureStatusErr?: unknown;
-  signatureStatusKind?: "confirmed" | "pending";
-  signatureStatusError?: Error;
-  signatureStatusesQueue?: Array<null | {
-    confirmationStatus: "confirmed" | "finalized";
-    err: unknown;
-  }>;
-  sponsorshipShouldFail?: boolean;
-} = {}) {
-  const calls: SponsoredCall[] = [];
-  const currentSlot = opts.currentSlot ?? 100;
-  let statusIndex = 0;
-
-  const fetchMock = mock(
-    async (_url: RequestInfo | URL, init?: RequestInit) => {
-      const body = JSON.parse((init?.body as string) || "{}");
-      calls.push({ method: body.method, params: body.params });
-
-      if (body.method === "zd_getFeePayer") {
-        return new Response(
-          JSON.stringify({
-            jsonrpc: "2.0",
-            id: body.id,
-            result: { feePayer: TEST_FEE_PAYER },
-          }),
-        );
-      }
-      if (body.method === "zd_sponsorSolanaTransaction") {
-        if (opts.sponsorshipShouldFail) {
-          return new Response(
-            JSON.stringify({
-              jsonrpc: "2.0",
-              id: body.id,
-              error: { code: -1, message: "simulated sponsorship failure" },
-            }),
-          );
-        }
-        return new Response(
-          JSON.stringify({
-            jsonrpc: "2.0",
-            id: body.id,
-            result: {
-              signature: TEST_SIGNATURE,
-              feePayer: TEST_FEE_PAYER,
-              fee: 5000,
-              message: "encodedWireTx",
-            },
-          }),
-        );
-      }
-      if (body.method === "getLatestBlockhash") {
-        return new Response(
-          JSON.stringify({
-            jsonrpc: "2.0",
-            id: body.id,
-            result: {
-              context: { slot: currentSlot },
-              value: {
-                blockhash: TEST_BLOCKHASH,
-                lastValidBlockHeight: 100,
-              },
-            },
-          }),
-        );
-      }
-      if (body.method === "getSlot") {
-        return new Response(
-          JSON.stringify({ jsonrpc: "2.0", id: body.id, result: currentSlot }),
-        );
-      }
-      if (body.method === "getSignatureStatuses") {
-        if (opts.signatureStatusError) {
-          throw opts.signatureStatusError;
-        }
-        const queued = opts.signatureStatusesQueue?.[
-          Math.min(
-            statusIndex,
-            (opts.signatureStatusesQueue.length ?? 1) - 1,
-          )
-        ];
-        statusIndex++;
-        const value =
-          queued === null
-            ? [null]
-            : queued
-              ? [
-                  {
-                    confirmations: 1,
-                    slot: currentSlot,
-                    status: { Ok: null },
-                    ...queued,
-                  },
-                ]
-              : [{ confirmationStatus: "confirmed", err: null }];
-        return new Response(
-          JSON.stringify({
-            jsonrpc: "2.0",
-            id: body.id,
-            result: { context: { slot: currentSlot }, value },
-          }),
-        );
-      }
-      return new Response(
-        JSON.stringify({
-          jsonrpc: "2.0",
-          id: body.id,
-          error: { code: -32601, message: `Method not found: ${body.method}` },
-        }),
-      );
-    },
-  );
-  globalThis.fetch = fetchMock as typeof fetch;
-  return { calls };
+function setupHappyPath(opts: Partial<HarnessKnobs> = {}) {
+  harness = installFetchHarness({
+    feePayer: TEST_FEE_PAYER,
+    currentSlot: 100,
+    ...opts,
+  });
+  return harness;
 }
 
 function makeClient() {
@@ -242,30 +62,24 @@ function makeClient() {
   });
 }
 
-function resetCounters() {
-  builderCalls = 0;
-  addAuthorityCalls = 0;
-  getInstructionsCalls = 0;
-  lastWithCreateArgs = null;
-  sessionShouldFail = false;
-  sessionInstructionCalls = 0;
-  fetchSwigCalls = 0;
-  resolveSessionRole = false;
-  stubRolesForAttach = [
-    { id: 0, isSessionBased: () => true },
-    { id: 1, isSessionBased: () => false },
-  ];
+function setRolesForAttach(roles: FakeRole[], resolveSessionRole = false) {
+  swigMock.setKnobs({
+    rolesByAuthority: roles,
+    findRoleBySessionKey: resolveSessionRole
+      ? () => ({ id: 0, isSessionBased: () => true })
+      : () => null,
+  });
 }
 
-let originalFetch: typeof globalThis.fetch;
 beforeEach(async () => {
-  originalFetch = globalThis.fetch;
-  resetCounters();
+  swigMock.reset();
+  setRolesForAttach(DEFAULT_ROLES_FOR_ATTACH);
   const sponsorKp = await generateKeyPairSigner();
   TEST_FEE_PAYER = sponsorKp.address;
 });
 afterEach(() => {
-  globalThis.fetch = originalFetch;
+  harness?.restore();
+  harness = undefined;
 });
 
 describe("client.passkey.createAccount", () => {
@@ -282,13 +96,13 @@ describe("client.passkey.createAccount", () => {
       },
     });
 
-    expect(builderCalls).toBe(1);
+    expect(swigMock.counters.withCreateSwigInstructionCalls).toBe(1);
     // First authority via withCreateSwigInstruction constructor;
     // second via .addAuthority(). So one addAuthority call for the default 2.
-    expect(addAuthorityCalls).toBe(1);
+    expect(swigMock.counters.addAuthorityCalls).toBe(1);
     expect(account.address).toBeDefined();
     expect(account.depositAddress).toBeDefined();
-    expect(signature).toBe(TEST_SIGNATURE);
+    expect(signature).toBe(WALLET_SIGNATURE);
   });
 
   it("supports authorities: ['session']", async () => {
@@ -304,8 +118,8 @@ describe("client.passkey.createAccount", () => {
       authorities: ["session"],
     });
 
-    expect(builderCalls).toBe(1);
-    expect(addAuthorityCalls).toBe(0);
+    expect(swigMock.counters.withCreateSwigInstructionCalls).toBe(1);
+    expect(swigMock.counters.addAuthorityCalls).toBe(0);
     expect(account.address).toBeDefined();
   });
 
@@ -322,8 +136,8 @@ describe("client.passkey.createAccount", () => {
       authorities: ["direct"],
     });
 
-    expect(builderCalls).toBe(1);
-    expect(addAuthorityCalls).toBe(0);
+    expect(swigMock.counters.withCreateSwigInstructionCalls).toBe(1);
+    expect(swigMock.counters.addAuthorityCalls).toBe(0);
     expect(account.address).toBeDefined();
   });
 
@@ -344,7 +158,7 @@ describe("client.passkey.createAccount", () => {
   });
 
   it("rejects non-32-byte walletId at the public boundary (no sponsored tx broadcast)", async () => {
-    const { calls } = setupHappyPath();
+    const h = setupHappyPath();
     const client = makeClient();
     const pub = testPasskeyKeypair().publicKey;
 
@@ -371,9 +185,7 @@ describe("client.passkey.createAccount", () => {
     ).rejects.toThrow(/walletId must be exactly 32 bytes/);
 
     // No sponsorship attempt should have been made.
-    expect(
-      calls.some((c) => c.method === "zd_sponsorSolanaTransaction"),
-    ).toBe(false);
+    expect(h.countCalls("zd_sponsorSolanaTransaction")).toBe(0);
   });
 
   it("caches PasskeySigner across two createAccount calls with same credentialId", async () => {
@@ -395,13 +207,13 @@ describe("client.passkey.createAccount", () => {
     // credentialId).
     expect(a1.credentialId).toBe(credentialId);
     expect(a2.credentialId).toBe(credentialId);
-    const cache = (client.passkey as any)._signerCache as Map<string, unknown>;
+    const cache = (client.passkey as unknown as { _signerCache: Map<string, unknown> })._signerCache;
     expect(cache.has(hexCredentialId(credentialId))).toBe(true);
     expect(cache.size).toBe(1);
   });
 
   it("rejects re-use of credentialId with a different rpId (CredentialMismatchError) BEFORE broadcast", async () => {
-    const { calls } = setupHappyPath();
+    const h = setupHappyPath();
     const client = makeClient();
     const pub = testPasskeyKeypair().publicKey;
     const credentialId = new Uint8Array([1, 2, 3, 4]);
@@ -411,9 +223,9 @@ describe("client.passkey.createAccount", () => {
     });
 
     // One sponsored broadcast from the first (successful) createAccount.
-    const sponsorCallsBeforeMismatch = calls.filter(
-      (c) => c.method === "zd_sponsorSolanaTransaction",
-    ).length;
+    const sponsorCallsBeforeMismatch = h.countCalls(
+      "zd_sponsorSolanaTransaction",
+    );
     expect(sponsorCallsBeforeMismatch).toBe(1);
 
     await expect(
@@ -424,14 +236,13 @@ describe("client.passkey.createAccount", () => {
 
     // The mismatch check must fire BEFORE any sponsored broadcast so the
     // wallet signature isn't paid-for-then-dropped. Count must not grow.
-    const sponsorCallsAfterMismatch = calls.filter(
-      (c) => c.method === "zd_sponsorSolanaTransaction",
-    ).length;
-    expect(sponsorCallsAfterMismatch).toBe(sponsorCallsBeforeMismatch);
+    expect(h.countCalls("zd_sponsorSolanaTransaction")).toBe(
+      sponsorCallsBeforeMismatch,
+    );
   });
 
   it("rejects re-use of credentialId with different publicKeyBytes (CredentialMismatchError) BEFORE broadcast", async () => {
-    const { calls } = setupHappyPath();
+    const h = setupHappyPath();
     const client = makeClient();
     const pub1 = testPasskeyKeypair(7).publicKey;
     const pub2 = testPasskeyKeypair(11).publicKey;
@@ -441,9 +252,9 @@ describe("client.passkey.createAccount", () => {
       credential: { credentialId, publicKeyBytes: pub1, rpId: "same.app" },
     });
 
-    const sponsorCallsBeforeMismatch = calls.filter(
-      (c) => c.method === "zd_sponsorSolanaTransaction",
-    ).length;
+    const sponsorCallsBeforeMismatch = h.countCalls(
+      "zd_sponsorSolanaTransaction",
+    );
     expect(sponsorCallsBeforeMismatch).toBe(1);
 
     await expect(
@@ -452,14 +263,13 @@ describe("client.passkey.createAccount", () => {
       }),
     ).rejects.toBeInstanceOf(CredentialMismatchError);
 
-    const sponsorCallsAfterMismatch = calls.filter(
-      (c) => c.method === "zd_sponsorSolanaTransaction",
-    ).length;
-    expect(sponsorCallsAfterMismatch).toBe(sponsorCallsBeforeMismatch);
+    expect(h.countCalls("zd_sponsorSolanaTransaction")).toBe(
+      sponsorCallsBeforeMismatch,
+    );
   });
 
   it("confirm: false returns a lazy account with depositAddress undefined until first method call", async () => {
-    const { calls } = setupHappyPath();
+    const h = setupHappyPath();
     const client = makeClient();
     const pub = testPasskeyKeypair().publicKey;
 
@@ -478,9 +288,7 @@ describe("client.passkey.createAccount", () => {
     // race a 404 against the freshly-broadcast wallet.
     expect(account.address).toBeDefined();
     expect(account.depositAddress).toBeUndefined();
-    expect(
-      calls.some((c) => c.method === "getSignatureStatuses"),
-    ).toBe(false);
+    expect(h.countCalls("getSignatureStatuses")).toBe(0);
 
     // `ready()` triggers the lazy attach (mocked fetchSwig + getSwigWalletAddress).
     const { depositAddress } = await account.ready();
@@ -494,7 +302,7 @@ describe("client.passkey.createAccount", () => {
 
   it("confirm: false — account.send populates depositAddress without an explicit ready() call", async () => {
     setupHappyPath();
-    resolveSessionRole = true;
+    setRolesForAttach(DEFAULT_ROLES_FOR_ATTACH, true);
     const client = makeClient();
     const pub = testPasskeyKeypair().publicKey;
 
@@ -515,16 +323,16 @@ describe("client.passkey.createAccount", () => {
       signer: await generateKeyPairSigner(),
       expiresAtSlot: 1_000_000n,
     };
-    const fetchSwigCountBefore = fetchSwigCalls;
+    const fetchSwigCountBefore = swigMock.counters.fetchSwigCalls;
     await account.send({ signWith: session, instructions: [] });
     expect(account.depositAddress).toBeDefined();
     // Exactly one fetchSwig — no extra round-trip to derive `depositAddress`.
-    expect(fetchSwigCalls - fetchSwigCountBefore).toBe(1);
+    expect(swigMock.counters.fetchSwigCalls - fetchSwigCountBefore).toBe(1);
   });
 
   it("confirm: false — account.transferSol populates depositAddress with exactly one fetchSwig", async () => {
     setupHappyPath();
-    resolveSessionRole = true;
+    setRolesForAttach(DEFAULT_ROLES_FOR_ATTACH, true);
     const client = makeClient();
     const pub = testPasskeyKeypair().publicKey;
 
@@ -542,7 +350,7 @@ describe("client.passkey.createAccount", () => {
       signer: await generateKeyPairSigner(),
       expiresAtSlot: 1_000_000n,
     };
-    const fetchSwigCountBefore = fetchSwigCalls;
+    const fetchSwigCountBefore = swigMock.counters.fetchSwigCalls;
     await account.transferSol({
       to: address("So11111111111111111111111111111111111111112"),
       lamports: 100n,
@@ -551,7 +359,7 @@ describe("client.passkey.createAccount", () => {
     expect(account.depositAddress).toBeDefined();
     // transferSol must NOT double-fetch — exactly one `fetchSwig` for both
     // deriving `from` AND for the role-selection step inside `send`.
-    expect(fetchSwigCalls - fetchSwigCountBefore).toBe(1);
+    expect(swigMock.counters.fetchSwigCalls - fetchSwigCountBefore).toBe(1);
   });
 
   it("confirm: false — concurrent ready() calls coalesce to a single fetchSwig", async () => {
@@ -569,12 +377,12 @@ describe("client.passkey.createAccount", () => {
     });
     expect(account.depositAddress).toBeUndefined();
 
-    const fetchSwigCountBefore = fetchSwigCalls;
+    const fetchSwigCountBefore = swigMock.counters.fetchSwigCalls;
     // Promise.all kicks off both ready() calls before either resolves —
     // the in-flight `pendingResolution` must dedupe them to one round-trip.
     const [a, b] = await Promise.all([account.ready(), account.ready()]);
     expect(a.depositAddress).toBe(b.depositAddress);
-    expect(fetchSwigCalls - fetchSwigCountBefore).toBe(1);
+    expect(swigMock.counters.fetchSwigCalls - fetchSwigCountBefore).toBe(1);
   });
 });
 
@@ -597,7 +405,7 @@ describe("client.passkey.attachAccount", () => {
 
   it("throws AttachAccountMismatchError when on-chain swig has no role for credential", async () => {
     setupHappyPath();
-    stubRolesForAttach = [];
+    setRolesForAttach([]);
     const client = makeClient();
     const pub = testPasskeyKeypair().publicKey;
     await expect(
@@ -614,9 +422,9 @@ describe("client.passkey.attachAccount", () => {
 
   it("does NOT poison the signer cache when attach fails with AttachAccountMismatchError", async () => {
     setupHappyPath();
-    stubRolesForAttach = [];
+    setRolesForAttach([]);
     const client = makeClient();
-    const cache = (client.passkey as any)._signerCache as Map<string, unknown>;
+    const cache = (client.passkey as unknown as { _signerCache: Map<string, unknown> })._signerCache;
     const pub = testPasskeyKeypair().publicKey;
     const credentialId = new Uint8Array([42]);
 
@@ -635,7 +443,7 @@ describe("client.passkey.attachAccount", () => {
 
     // Recover: enable the role mock and retry the attach with the same
     // credential — must succeed (cache wasn't poisoned).
-    stubRolesForAttach = [{ id: 0, isSessionBased: () => true }];
+    setRolesForAttach([{ id: 0, isSessionBased: () => true }]);
     const account = await client.passkey.attachAccount({
       walletAddress: address("So11111111111111111111111111111111111111112"),
       credential: { credentialId, publicKeyBytes: pub, rpId: "t" },
@@ -657,7 +465,7 @@ describe("client.passkey.attachAccount", () => {
     // No explicit passkeySigner — falls back to namespace cache.
     const result = await account.createSession({ durationSlots: 1_000n });
     expect(typeof result.signature).toBe("string");
-    expect(sessionInstructionCalls).toBe(1);
+    expect(swigMock.counters.getCreateSessionInstructionsCalls).toBe(1);
   });
 });
 
@@ -679,13 +487,16 @@ describe("client.passkey.createAccountWithSession", () => {
     if (result.kind !== "ok") throw new Error("type narrowing");
     expect(result.account.address).toBeDefined();
     expect(result.session.expiresAtSlot).toBe(1_100n);
-    expect(typeof result.walletSignature).toBe("string");
-    expect(typeof result.sessionSignature).toBe("string");
+    expect(result.walletSignature).toBe(WALLET_SIGNATURE);
+    expect(result.sessionSignature).toBe(SESSION_SIGNATURE);
   });
 
   it("returns kind: 'session_failed' when session creation throws", async () => {
     setupHappyPath();
-    sessionShouldFail = true;
+    swigMock.setKnobs({
+      rolesByAuthority: DEFAULT_ROLES_FOR_ATTACH,
+      sessionCreationShouldFail: true,
+    });
     const client = makeClient();
     const pub = testPasskeyKeypair().publicKey;
     const result = await client.passkey.createAccountWithSession({
@@ -700,14 +511,12 @@ describe("client.passkey.createAccountWithSession", () => {
     expect(result.kind).toBe("session_failed");
     if (result.kind !== "session_failed") throw new Error("type narrowing");
     expect(result.account.address).toBeDefined();
-    expect(result.walletSignature).toBe(TEST_SIGNATURE);
+    expect(result.walletSignature).toBe(WALLET_SIGNATURE);
     expect(result.sessionError).toBeInstanceOf(SessionBootstrapError);
   });
 
   it("returns kind: 'session_failed' when wallet confirmation times out", async () => {
-    setupHappyPath({
-      signatureStatusesQueue: [null],
-    });
+    setupHappyPath({ statusQueue: [null] });
     const client = makeClient();
     const pub = testPasskeyKeypair().publicKey;
     const result = await client.passkey.createAccountWithSession({
@@ -723,15 +532,15 @@ describe("client.passkey.createAccountWithSession", () => {
     expect(result.kind).toBe("session_failed");
     if (result.kind !== "session_failed") throw new Error("type narrowing");
     expect(result.account.address).toBeDefined();
-    expect(result.walletSignature).toBe(TEST_SIGNATURE);
+    expect(result.walletSignature).toBe(WALLET_SIGNATURE);
     expect(result.sessionError).toBeInstanceOf(SessionBootstrapError);
     expect(result.sessionError.message).toMatch(/confirmation/i);
-    expect(sessionInstructionCalls).toBe(0);
+    expect(swigMock.counters.getCreateSessionInstructionsCalls).toBe(0);
   });
 
   it("returns kind: 'wallet_failed' on wallet confirmation failure (PDA does not exist — preserve walletError, no account)", async () => {
     setupHappyPath({
-      signatureStatusesQueue: [
+      statusQueue: [
         {
           confirmationStatus: "confirmed",
           err: { InstructionError: [0, "Custom"] },
@@ -751,11 +560,11 @@ describe("client.passkey.createAccountWithSession", () => {
     });
     expect(result.kind).toBe("wallet_failed");
     if (result.kind !== "wallet_failed") throw new Error("type narrowing");
-    expect(result.walletSignature).toBe(TEST_SIGNATURE);
+    expect(result.walletSignature).toBe(WALLET_SIGNATURE);
     expect(result.walletAddress).toBeDefined();
     expect(result.walletError).toBeInstanceOf(WalletConfirmationError);
     expect(result.walletError.kind).toBe("failed");
-    expect(sessionInstructionCalls).toBe(0);
+    expect(swigMock.counters.getCreateSessionInstructionsCalls).toBe(0);
   });
 
   it("throws on wallet creation failure (no partial result, no session attempted)", async () => {
@@ -772,7 +581,7 @@ describe("client.passkey.createAccountWithSession", () => {
         sessionDurationSlots: 1_000n,
       }),
     ).rejects.toThrow(/simulated sponsorship failure/);
-    expect(sessionInstructionCalls).toBe(0);
+    expect(swigMock.counters.getCreateSessionInstructionsCalls).toBe(0);
   });
 
   it("forwards walletId to createAccount so the address is deterministic", async () => {
@@ -802,5 +611,75 @@ describe("client.passkey.createAccountWithSession", () => {
 
     if (r1.kind !== "ok" || r2.kind !== "ok") throw new Error("type narrowing");
     expect(r1.account.address).toBe(r2.account.address);
+  });
+
+  // -------------------------------------------------------------------------
+  // Invariants relocated from wallet-with-session.test.ts when that file was
+  // removed (it duplicated the same coverage at the same level). These three
+  // assertions are NOT redundant with the cases above; keep them here.
+  // -------------------------------------------------------------------------
+
+  it("rejects invalid walletConfirmation config BEFORE wallet broadcast (no sponsored tx is incurred)", async () => {
+    // A caller passing maxAttempts: 0 must surface synchronously, BEFORE
+    // the wallet sponsorship is attempted — otherwise the caller pays for
+    // a swig the orchestration immediately discards.
+    const h = setupHappyPath();
+    const client = makeClient();
+    const pub = testPasskeyKeypair().publicKey;
+    await expect(
+      client.passkey.createAccountWithSession({
+        credential: { credentialId: new Uint8Array([1]), publicKeyBytes: pub, rpId: "t" },
+        sessionDurationSlots: 1_000n,
+        walletConfirmation: { maxAttempts: 0 },
+      }),
+    ).rejects.toThrow(/maxAttempts/);
+    expect(h.countCalls("zd_sponsorSolanaTransaction")).toBe(0);
+  });
+
+  it("waits for wallet creation confirmation before creating the session", async () => {
+    swigMock.setKnobs({
+      rolesByAuthority: DEFAULT_ROLES_FOR_ATTACH,
+      sessionRequiresConfirmedWallet: true,
+      walletConfirmed: false,
+    });
+    setupHappyPath({
+      statusQueue: [
+        null,
+        { confirmationStatus: "confirmed", err: null },
+      ],
+      onGetSignatureStatuses: (counter) => {
+        // Once the 2nd poll observes the confirmation, flip the flag so the
+        // session builder doesn't throw.
+        if (counter >= 2) swigMock.setWalletConfirmed(true);
+        return null;
+      },
+    });
+    const client = makeClient();
+    const pub = testPasskeyKeypair().publicKey;
+    const result = await client.passkey.createAccountWithSession({
+      credential: { credentialId: new Uint8Array([1, 2, 3]), publicKeyBytes: pub, rpId: "t" },
+      sessionDurationSlots: 1_000n,
+      walletConfirmation: { intervalMs: 0, maxAttempts: 2 },
+    });
+
+    expect(result.kind).toBe("ok");
+    // The session-instruction stub throws when called pre-confirmation; the
+    // fact that this resolved to ok means the bootstrap waited for the
+    // status poll to flip to confirmed before calling the session builder.
+    expect(swigMock.counters.getCreateSessionInstructionsCalls).toBe(1);
+  });
+
+  it("propagates wallet confirmation RPC errors", async () => {
+    setupHappyPath({ signatureStatusError: new Error("rpc unavailable") });
+    const client = makeClient();
+    const pub = testPasskeyKeypair().publicKey;
+
+    await expect(
+      client.passkey.createAccountWithSession({
+        credential: { credentialId: new Uint8Array([1, 2, 3]), publicKeyBytes: pub, rpId: "t" },
+        sessionDurationSlots: 1_000n,
+      }),
+    ).rejects.toThrow(/rpc unavailable/);
+    expect(swigMock.counters.getCreateSessionInstructionsCalls).toBe(0);
   });
 });
