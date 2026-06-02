@@ -5,7 +5,7 @@ import {
   type SolanaRpcApi,
 } from "@solana/kit";
 
-import { SessionExpiredError } from "../passkey/errors.js";
+import { SessionExpiredError, WrongAccountError } from "../passkey/errors.js";
 import type { SessionKey } from "../passkey/types.js";
 
 const VERSION = 1 as const;
@@ -58,9 +58,7 @@ export async function importSession(
     );
   }
   if (parsed.walletAddress !== options.walletAddress) {
-    throw new Error(
-      `importSession: serialized walletAddress (${parsed.walletAddress}) does not match importing wallet (${options.walletAddress})`,
-    );
+    throw new WrongAccountError(parsed.walletAddress, options.walletAddress);
   }
 
   const expiresAtSlot = BigInt(parsed.expiresAtSlot);

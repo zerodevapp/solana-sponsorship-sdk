@@ -5,6 +5,7 @@ import {
 } from "@solana/kit";
 import { fetchSwig, getSwigWalletAddress } from "@swig-wallet/kit";
 
+import { createSessionInternal } from "../passkey/session.js";
 import type {
   PasskeySigner,
   PasskeyWallet,
@@ -13,6 +14,10 @@ import type {
 } from "../passkey/types.js";
 
 import { buildAccountSendPayload } from "./account-signing.js";
+import {
+  exportSession as exportSessionImpl,
+  importSession as importSessionImpl,
+} from "./session-persist.js";
 import { getSwigTransferSolInstruction } from "./swig-instructions.js";
 import type { SponsorAndSendResult } from "./sponsor-and-send.js";
 // Type-only import — erased at compile time, no runtime cycle.
@@ -67,6 +72,31 @@ export interface PasskeyAccount {
    * blockhash fetch are reused automatically.
    */
   send(params: AccountSendParams): Promise<AccountSendResult>;
+  /**
+   * Create a session keypair authorized to act on behalf of this account
+   * for `durationSlots` slots. Routes the sponsor fee-payer lookup through
+   * `client.getFeePayer()` so the client's cache is honored.
+   *
+   * `passkeySigner` is required for now; once Task 8 wires the
+   * `client.passkey` namespace signer cache this becomes optional and
+   * falls back to the cached signer for this account.
+   */
+  createSession(params: {
+    durationSlots: bigint;
+    passkeySigner: PasskeySigner;
+  }): Promise<{ session: SessionKey; signature: string }>;
+  /**
+   * Serialize `session` as a JSON string bound to this account's wallet
+   * address. Caller no longer has to pass walletAddress explicitly; the
+   * binding is implicit in "whose session is this".
+   */
+  exportSession(session: SessionKey): Promise<string>;
+  /**
+   * Deserialize a session previously exported via `exportSession`. Throws
+   * `WrongAccountError` when the blob's walletAddress doesn't match this
+   * account, and `SessionExpiredError` when the session is past its expiry.
+   */
+  importSession(blob: string): Promise<SessionKey>;
 }
 
 export async function attachAccount(
@@ -119,6 +149,23 @@ export async function attachAccount(
           getSwigTransferSolInstruction({ from: depositAddress, to, lamports }),
         ],
         confirm,
+      });
+    },
+    createSession({ durationSlots, passkeySigner }) {
+      return createSessionInternal({
+        wallet: walletAddress,
+        passkeySigner,
+        durationSlots,
+        client,
+      });
+    },
+    exportSession(session) {
+      return exportSessionImpl(session, walletAddress);
+    },
+    importSession(blob) {
+      return importSessionImpl(blob, {
+        walletAddress,
+        solanaRpc: client.solanaRpc,
       });
     },
   };

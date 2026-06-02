@@ -1,6 +1,12 @@
-import { createKeyPairSignerFromPrivateKeyBytes } from "@solana/kit";
+import {
+  type Address,
+  createKeyPairSignerFromPrivateKeyBytes,
+  type Rpc,
+  type SolanaRpcApi,
+} from "@solana/kit";
 import { fetchSwig, getCreateSessionInstructions } from "@swig-wallet/kit";
 
+import type { ZeroDevSponsorClient } from "../client/index.js";
 import { sponsorTransaction } from "../sponsorship.js";
 import { compileWithSponsor } from "./compile.js";
 import {
@@ -15,16 +21,27 @@ import type {
   CreatePasskeyWalletWithSessionParams,
   CreatePasskeyWalletWithSessionResult,
   CreateSessionKeyParams,
+  PasskeySigner,
   SessionKey,
 } from "./types.js";
 import { createPasskeyWallet } from "./wallet.js";
 
 // =========================================================================
-// createSessionKey
+// createSessionInternal — preferred path used by account.createSession.
+// Routes the sponsor fee-payer lookup through `client.getFeePayer()` so the
+// client's TTL cache is honored (callers that warm the cache via other
+// sponsorAndSend calls see zero extra `zd_getFeePayer` round-trips here).
 // =========================================================================
 
-export async function createSessionKey(
-  params: CreateSessionKeyParams,
+export type CreateSessionInternalParams = {
+  wallet: Address;
+  passkeySigner: PasskeySigner;
+  durationSlots: bigint;
+  client: Pick<ZeroDevSponsorClient, "sponsorshipRpc" | "solanaRpc" | "getFeePayer">;
+};
+
+export async function createSessionInternal(
+  params: CreateSessionInternalParams,
 ): Promise<{ session: SessionKey; signature: string }> {
   if (params.durationSlots > MAX_SESSION_SLOTS) {
     throw new Error(
@@ -40,10 +57,10 @@ export async function createSessionKey(
   );
 
   const [sponsor, latestBlockhash, currentSlot, swig] = await Promise.all([
-    params.sponsorshipRpc.getFeePayer().send(),
-    params.solanaRpc.getLatestBlockhash().send(),
-    params.solanaRpc.getSlot().send(),
-    fetchSwig(params.solanaRpc, params.wallet),
+    params.client.getFeePayer(),
+    params.client.solanaRpc.getLatestBlockhash().send(),
+    params.client.solanaRpc.getSlot().send(),
+    fetchSwig(params.client.solanaRpc, params.wallet),
   ]);
   const parentRoleId = requireSessionPasskeyRoleId(
     swig,
@@ -71,7 +88,7 @@ export async function createSessionKey(
   });
 
   const { signature } = await sponsorTransaction(
-    params.sponsorshipRpc,
+    params.client.sponsorshipRpc,
     transaction,
   );
 
@@ -81,6 +98,36 @@ export async function createSessionKey(
       expiresAtSlot: currentSlot + params.durationSlots,
     },
     signature,
+  };
+}
+
+// =========================================================================
+// createSessionKey — compat shim around createSessionInternal.
+// Adapts the older `{ sponsorshipRpc, solanaRpc }` shape used by
+// createPasskeyWalletWithSession and existing tests onto the new internal
+// helper. Slated for removal in Task 11.
+// =========================================================================
+
+export async function createSessionKey(
+  params: CreateSessionKeyParams,
+): Promise<{ session: SessionKey; signature: string }> {
+  const client = adaptLegacyClient(params.sponsorshipRpc, params.solanaRpc);
+  return createSessionInternal({
+    wallet: params.wallet,
+    passkeySigner: params.passkeySigner,
+    durationSlots: params.durationSlots,
+    client,
+  });
+}
+
+function adaptLegacyClient(
+  sponsorshipRpc: CreateSessionKeyParams["sponsorshipRpc"],
+  solanaRpc: Rpc<SolanaRpcApi>,
+): CreateSessionInternalParams["client"] {
+  return {
+    sponsorshipRpc,
+    solanaRpc,
+    getFeePayer: () => sponsorshipRpc.getFeePayer().send(),
   };
 }
 
