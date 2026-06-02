@@ -14,7 +14,7 @@ import {
   type FakeRole,
   type HarnessHandle,
   type HarnessKnobs,
-} from "../helpers/client-harness";
+} from "./helpers";
 
 // =========================================================================
 // Module-level @swig-wallet/kit stub. Bun's `mock.module` runs at module
@@ -187,6 +187,31 @@ describe("client.passkey.createAccount", () => {
 
     // No sponsorship attempt should have been made.
     expect(h.countCalls("zd_sponsorSolanaTransaction")).toBe(0);
+  });
+
+  it("uses a fresh random walletId per call when none provided (two addresses differ)", async () => {
+    // Ported from the deleted passkey/wallet.test.ts. Two createAccount
+    // calls with the SAME credential but no walletId must produce two
+    // distinct wallet addresses — otherwise every call collides on the
+    // same swig PDA and the second create transaction silently overwrites
+    // the first on real chain.
+    setupHappyPath();
+    const client = makeClient();
+    const pub = testPasskeyKeypair().publicKey;
+    const credential = {
+      credentialId: new Uint8Array([1]),
+      publicKeyBytes: pub,
+      rpId: "t",
+    };
+    const a = await client.passkey.createAccount({
+      credential,
+      authorities: ["session"],
+    });
+    const b = await client.passkey.createAccount({
+      credential,
+      authorities: ["session"],
+    });
+    expect(a.account.address).not.toBe(b.account.address);
   });
 
   it("caches PasskeySigner across two createAccount calls with same credentialId", async () => {

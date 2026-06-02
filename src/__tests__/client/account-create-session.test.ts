@@ -11,7 +11,7 @@ import {
   DEFAULT_WALLET_SIGNATURE,
   installFetchHarness,
   type HarnessHandle,
-} from "../helpers/client-harness";
+} from "./helpers";
 
 // =========================================================================
 // Module-level @swig-wallet/kit stub. `mock.module` runs at module load,

@@ -91,6 +91,10 @@ describe("buildCreateMultiAuthoritySwigTx", () => {
     expect(builderCalls).toBe(1);
     expect(addAuthorityCalls).toBe(0); // only the constructor authority
     expect(getInstructionsCalls).toBe(1);
+    // Ported from the deleted passkey/wallet.test.ts: the kind→authorityInfo
+    // mapping must pick the SessionAuthorityInfo branch (AuthorityType
+    // Secp256r1Session = 6) — not the direct one (Secp256r1 = 5).
+    expect((lastWithCreateArgs.authorityInfo as { type: number }).type).toBe(6);
   });
 
   it("builds one instruction containing one authority when authorities=['direct']", async () => {
@@ -106,6 +110,9 @@ describe("buildCreateMultiAuthoritySwigTx", () => {
 
     expect(builderCalls).toBe(1);
     expect(addAuthorityCalls).toBe(0);
+    // Ported from the deleted passkey/wallet.test.ts: direct picks the
+    // non-session authority info (AuthorityType Secp256r1 = 5).
+    expect((lastWithCreateArgs.authorityInfo as { type: number }).type).toBe(5);
   });
 
   it("rejects empty authorities array", async () => {

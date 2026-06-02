@@ -7,11 +7,10 @@ import {
 import { testPasskeyKeypair } from "./helpers";
 import {
   buildSwigKitMockFactory,
-  DEFAULT_WALLET_SIGNATURE,
   installFetchHarness,
   type FakeRole,
   type HarnessHandle,
-} from "../helpers/client-harness";
+} from "../client/helpers";
 
 // =========================================================================
 // Module-level @swig-wallet/kit stub. Knobs are mutated per-test via
@@ -32,19 +31,17 @@ mock.module("@swig-wallet/kit", swigMock.factory);
 
 import { createZeroDevSponsorClient } from "../../client";
 
-const TEST_SIGNATURE = DEFAULT_WALLET_SIGNATURE;
 let TEST_FEE_PAYER: Address;
 let harness: HarnessHandle | undefined;
 
-function setupHappyPath(opts: { currentSlot?: number; sessionSignature?: string } = {}) {
-  // The original mock returned the 1st sponsor call as the wallet sig and the
-  // 2nd as the session sig (configurable). The shared harness already wires
-  // walletSignature for call #1 and sessionSignature for call #2.
+function setupHappyPath(opts: { currentSlot?: number } = {}) {
+  // The shared harness returns the wallet signature for call #1 (the
+  // createAccount broadcast) and the session signature for call #2.
+  // Default signatures are fine for this suite — we don't assert on
+  // them here; the client-level session test pins return shape.
   harness = installFetchHarness({
     feePayer: TEST_FEE_PAYER,
     currentSlot: opts.currentSlot ?? 100,
-    walletSignature: TEST_SIGNATURE,
-    sessionSignature: opts.sessionSignature ?? TEST_SIGNATURE,
   });
 }
 
@@ -86,8 +83,15 @@ afterEach(() => {
   harness = undefined;
 });
 
-describe("account.createSession", () => {
-  it("generates a fresh ed25519 session keypair per call", async () => {
+// Pins the deep `getCreateSessionInstructions` call shape — the
+// client-level test in `__tests__/client/account-create-session.test.ts`
+// covers fee-payer cache, validation (MAX_SESSION_SLOTS, durationSlots
+// <= 0), return shape, confirmation gating, SessionConfirmationError
+// timeout, and `confirm: false` opt-out. This file complements that by
+// asserting the args production code passes into the swig builder, the
+// role-selection precedence, and that fresh signers don't collide.
+describe("account.createSession (builder args + role selection)", () => {
+  it("generates a fresh ed25519 session keypair per call (signers don't collide)", async () => {
     setupHappyPath({ currentSlot: 100 });
     const account = await makeAccount();
     const a = await account.createSession({ durationSlots: 1_000n });
@@ -95,14 +99,7 @@ describe("account.createSession", () => {
     expect(a.session.signer.address).not.toBe(b.session.signer.address);
   });
 
-  it("sets expiresAtSlot = currentSlot + durationSlots", async () => {
-    setupHappyPath({ currentSlot: 100 });
-    const account = await makeAccount();
-    const result = await account.createSession({ durationSlots: 1_000n });
-    expect(result.session.expiresAtSlot).toBe(1_100n);
-  });
-
-  it("calls getCreateSessionInstructions with parent role id, session pubkey, duration, sponsor as payer", async () => {
+  it("calls getCreateSessionInstructions with parent role id, session pubkey, duration, sponsor as payer, currentSlot, and a signingFn", async () => {
     setupHappyPath({ currentSlot: 100 });
     swigMock.setKnobs({
       rolesByAuthority: [{ id: 4, isSessionBased: () => true }],
@@ -145,24 +142,6 @@ describe("account.createSession", () => {
 
     const [, parentRoleId] = getCreateSessionArgs as [unknown, number];
     expect(parentRoleId).toBe(5);
-  });
-
-  it("returns the sponsor's signature", async () => {
-    setupHappyPath({
-      currentSlot: 100,
-      sessionSignature: "abcd".repeat(16),
-    });
-    const account = await makeAccount();
-    const result = await account.createSession({ durationSlots: 1_000n });
-    expect(result.signature).toBe("abcd".repeat(16));
-  });
-
-  it("rejects durationSlots beyond MAX_SESSION_SLOTS", async () => {
-    setupHappyPath({ currentSlot: 100 });
-    const account = await makeAccount();
-    await expect(
-      account.createSession({ durationSlots: 999_999_999n }),
-    ).rejects.toThrow(/max session/i);
   });
 
   it("throws when no role matches the passkey pubkey", async () => {
