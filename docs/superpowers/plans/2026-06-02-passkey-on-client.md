@@ -323,7 +323,7 @@ import { testPasskeyKeypair } from "./helpers";
 describe("buildCreateMultiAuthoritySwigTx", () => {
   it("builds one instruction containing both authorities (γ)", async () => {
     multiBuilderCalls = 0;
-    const pub = testPasskeyKeypair().publicKey;
+    const pub = testPasskeyKeypair().publicKey; // real compressed-P256 (0x02/0x03 prefix)
     const result = await buildCreateMultiAuthoritySwigTx({
       sponsor: "FeePayer11111111111111111111111111111111111" as Address,
       latestBlockhash: { blockhash: "x".repeat(43), lastValidBlockHeight: 1n },
@@ -340,7 +340,7 @@ describe("buildCreateMultiAuthoritySwigTx", () => {
 
   it("builds one instruction containing one authority when authorities=['session']", async () => {
     multiBuilderCalls = 0;
-    const pub = testPasskeyKeypair().publicKey;
+    const pub = testPasskeyKeypair().publicKey; // real compressed-P256 (0x02/0x03 prefix)
     await buildCreateMultiAuthoritySwigTx({
       sponsor: "FeePayer11111111111111111111111111111111111" as Address,
       latestBlockhash: { blockhash: "x".repeat(43), lastValidBlockHeight: 1n },
@@ -354,7 +354,7 @@ describe("buildCreateMultiAuthoritySwigTx", () => {
   });
 
   it("rejects empty authorities array", async () => {
-    const pub = testPasskeyKeypair().publicKey;
+    const pub = testPasskeyKeypair().publicKey; // real compressed-P256 (0x02/0x03 prefix)
     await expect(
       buildCreateMultiAuthoritySwigTx({
         sponsor: "FeePayer11111111111111111111111111111111111" as Address,
@@ -375,13 +375,15 @@ Expected: FAIL with "module not found".
 
 - [ ] **Step 3: Implement (γ branch)**
 
+**API note (locked after Task 1 spike):** `getCreateSwigWithMultipleAuthoritiesInstructionContextBuilder` exists in `@swig-wallet/kit`'s internal `index.js` but is **not** re-exported on its public surface. The public, supported entry point is `AddMultipleAuthoritiesInstructionBuilder.withCreateSwigInstruction({...})` (see `node_modules/@swig-wallet/kit/dist/index.d.ts:63-80`), a fluent builder that takes the first authority via constructor and chains additional authorities via `.addAuthority(info, actions)`, then `await .getInstructions()` returns the flat instruction list. We use this path.
+
 Create `src/passkey/multi-authority.ts`:
 
 ```ts
 import { type Address } from "@solana/kit";
 import {
+  AddMultipleAuthoritiesInstructionBuilder,
   findSwigPda,
-  getCreateSwigWithMultipleAuthoritiesInstructionContextBuilder,
 } from "@swig-wallet/kit";
 import {
   Actions,
@@ -403,6 +405,12 @@ export type BuildCreateMultiAuthoritySwigTxParams = {
   walletId: Uint8Array;
 };
 
+function authorityInfoFor(kind: AuthorityKind, pubkey: Uint8Array) {
+  return kind === "session"
+    ? createSecp256r1SessionAuthorityInfo(pubkey, MAX_SESSION_SLOTS)
+    : createSecp256r1AuthorityInfo(pubkey);
+}
+
 export async function buildCreateMultiAuthoritySwigTx(
   params: BuildCreateMultiAuthoritySwigTxParams,
 ): Promise<BuildCreatePasskeyWalletTxResult> {
@@ -412,28 +420,29 @@ export async function buildCreateMultiAuthoritySwigTx(
     );
   }
 
-  const actions = Actions.set().all().get();
-  const authorityInfosWithActions = params.authorities.map((kind) => ({
-    authorityInfo:
-      kind === "session"
-        ? createSecp256r1SessionAuthorityInfo(
-            params.passkeyPublicKeyBytes,
-            MAX_SESSION_SLOTS,
-          )
-        : createSecp256r1AuthorityInfo(params.passkeyPublicKeyBytes),
-    actions,
-  }));
-
-  const ctx = await getCreateSwigWithMultipleAuthoritiesInstructionContextBuilder({
-    payer: params.sponsor,
-    id: params.walletId,
-    authorityInfosWithActions,
-  });
-
   const walletAddress = await findSwigPda(params.walletId);
+  const actions = Actions.set().all().get();
+  const [first, ...rest] = params.authorities;
+
+  const builder = AddMultipleAuthoritiesInstructionBuilder.withCreateSwigInstruction({
+    payer: params.sponsor,
+    swigAddress: walletAddress,
+    id: params.walletId,
+    actions,
+    authorityInfo: authorityInfoFor(first, params.passkeyPublicKeyBytes),
+    options: {},
+  });
+  for (const kind of rest) {
+    builder.addAuthority(
+      authorityInfoFor(kind, params.passkeyPublicKeyBytes),
+      Actions.set().all().get(),
+    );
+  }
+  const instructions = await builder.getInstructions();
+
   const message = buildSponsoredTransactionMessage({
     feePayer: params.sponsor,
-    instructions: [ctx.instruction],
+    instructions,
     latestBlockhash: params.latestBlockhash,
   });
 
@@ -825,7 +834,7 @@ describe("client.passkey.createAccount", () => {
   it("creates one account with both authorities (γ)", async () => {
     multiBuilderCalls = 0;
     const { client } = await setupMockedClient();
-    const pub = testPasskeyKeypair().publicKey;
+    const pub = testPasskeyKeypair().publicKey; // real compressed-P256 (0x02/0x03 prefix)
 
     const { account, signature } = await client.passkey.createAccount({
       credential: {
@@ -845,7 +854,7 @@ describe("client.passkey.createAccount", () => {
   it("supports authorities: ['direct']", async () => {
     multiBuilderCalls = 0;
     const { client } = await setupMockedClient();
-    const pub = testPasskeyKeypair().publicKey;
+    const pub = testPasskeyKeypair().publicKey; // real compressed-P256 (0x02/0x03 prefix)
     const { account } = await client.passkey.createAccount({
       credential: { credentialId: new Uint8Array([9]), publicKeyBytes: pub, rpId: "t" },
       authorities: ["direct"],
@@ -856,7 +865,7 @@ describe("client.passkey.createAccount", () => {
 
   it("rejects empty authorities array", async () => {
     const { client } = await setupMockedClient();
-    const pub = testPasskeyKeypair().publicKey;
+    const pub = testPasskeyKeypair().publicKey; // real compressed-P256 (0x02/0x03 prefix)
     await expect(
       client.passkey.createAccount({
         credential: { credentialId: new Uint8Array([1]), publicKeyBytes: pub, rpId: "t" },
@@ -867,7 +876,7 @@ describe("client.passkey.createAccount", () => {
 
   it("caches PasskeySigner across two createAccount calls with same credentialId", async () => {
     const { client } = await setupMockedClient();
-    const pub = testPasskeyKeypair().publicKey;
+    const pub = testPasskeyKeypair().publicKey; // real compressed-P256 (0x02/0x03 prefix)
     const credentialId = new Uint8Array([7, 7, 7]);
     const credential = { credentialId, publicKeyBytes: pub, rpId: "t" };
 
@@ -1056,7 +1065,7 @@ describe("client.passkey.attachAccount", () => {
   it("succeeds when on-chain swig has a role matching the credential pubkey", async () => {
     // setup: stubSwig.findRolesByAuthorityAddress returns >=1 role
     const { client } = await setupMockedClient();
-    const pub = testPasskeyKeypair().publicKey;
+    const pub = testPasskeyKeypair().publicKey; // real compressed-P256 (0x02/0x03 prefix)
     const account = await client.passkey.attachAccount({
       walletAddress: address("AnyValidAddr111111111111111111111111111111"),
       credential: { credentialId: new Uint8Array([1]), publicKeyBytes: pub, rpId: "t" },
@@ -1067,7 +1076,7 @@ describe("client.passkey.attachAccount", () => {
   it("throws AttachAccountMismatchError when on-chain swig has no role for credential", async () => {
     // setup: override stubSwig to return [] for findRolesByAuthorityAddress
     const { client } = await setupMockedClientWithEmptyRoles();
-    const pub = testPasskeyKeypair().publicKey;
+    const pub = testPasskeyKeypair().publicKey; // real compressed-P256 (0x02/0x03 prefix)
     await expect(
       client.passkey.attachAccount({
         walletAddress: address("AnyValidAddr111111111111111111111111111111"),
