@@ -46,3 +46,13 @@ function hasPublicKeyMethods(response: AuthenticatorResponse | PublicKeyCredenti
   const candidate = response as Partial<PublicKeyCredentialResponseLike>;
   return typeof candidate.getPublicKey === "function" && typeof candidate.getPublicKeyAlgorithm === "function";
 }
+
+/**
+ * Internal — cache key for PasskeySigner lookup by credentialId. Lowercase hex,
+ * no `0x` prefix.
+ */
+export function hexCredentialId(credentialId: Uint8Array): string {
+  let out = "";
+  for (const b of credentialId) out += b.toString(16).padStart(2, "0");
+  return out;
+}

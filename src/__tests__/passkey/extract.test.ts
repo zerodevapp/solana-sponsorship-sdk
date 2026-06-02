@@ -1,7 +1,7 @@
 import { describe, it, expect } from "bun:test";
 import { p256 } from "@noble/curves/p256";
 
-import { extractCompressedP256 } from "../../passkey/extract";
+import { extractCompressedP256, hexCredentialId } from "../../passkey/extract";
 import { testPasskeyKeypair } from "./helpers";
 
 function bytesToHex(b: Uint8Array): string {
@@ -93,5 +93,16 @@ describe("extractCompressedP256", () => {
   it("propagates malformed_spki when getPublicKey() returns a malformed blob", () => {
     const cred = makeCred({ spki: new Uint8Array(10), alg: -7 });
     expect(() => extractCompressedP256(cred)).toThrow(/malformed_spki/);
+  });
+});
+
+describe("hexCredentialId", () => {
+  it("produces lowercase hex with no prefix", () => {
+    expect(hexCredentialId(new Uint8Array([0x00, 0x0a, 0xff]))).toBe("000aff");
+  });
+  it("is deterministic across copies of same bytes", () => {
+    const a = new Uint8Array([1, 2, 3, 4]);
+    const b = new Uint8Array([1, 2, 3, 4]);
+    expect(hexCredentialId(a)).toBe(hexCredentialId(b));
   });
 });
