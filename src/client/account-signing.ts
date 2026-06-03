@@ -24,9 +24,7 @@ import type {
 
 import type { SignWith } from "./account.js";
 
-// `SignWith` allows `{kind:'passkey', signer?}` at the public boundary —
-// `account.send` resolves the optional cache fallback before calling into
-// this layer, so the inner contract is "signer is required, period".
+// `account.send` resolves optional passkey signer lookup before this layer.
 type PasskeySignWith = { kind: "passkey"; signer: PasskeySigner };
 type Ed25519SignWith = Extract<SignWith, { kind: "ed25519" }>;
 export type ResolvedSignWith = SessionKey | PasskeySignWith | Ed25519SignWith;
@@ -178,9 +176,7 @@ function assertPasskeySignerMatchesWallet(
 function selectSingleNonSessionRole<
   TRole extends { id: number; isSessionBased: () => boolean },
 >(roles: TRole[], description: string): TRole {
-  // Filter first, then delegate to the shared `selectExactlyOneRole` so the
-  // "no X found" / "expected exactly one X" error wording stays in lockstep
-  // with `requireDirectPasskeyRoleId` / `requireSessionPasskeyRoleId`.
+  // Keep role-selection errors aligned with passkey role helpers.
   const nonSessionRoles = roles.filter((role) => !role.isSessionBased());
   return selectExactlyOneRole(nonSessionRoles, description);
 }

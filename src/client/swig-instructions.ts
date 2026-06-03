@@ -15,21 +15,14 @@ import {
 } from "@solana-program/token";
 
 export type SwigTransferSolParams = {
-  /** The swig wallet's deposit address (a PDA — not a TransactionSigner). */
+  /** Swig deposit PDA, not a local signer. */
   from: Address;
   to: Address;
   lamports: bigint;
 };
 
 /**
- * Builds a system-program SOL transfer instruction where `from` is a PDA
- * (the swig deposit address) marked as WRITABLE_SIGNER. The swig program's
- * signV1 CPI will satisfy the signer requirement at runtime.
- *
- * Power-user escape hatch — prefer `account.transferSol({to, lamports,
- * signWith})` which builds this internally and broadcasts in one call.
- * Use the raw helper only when you genuinely need multi-instruction
- * composition through `account.send({ instructions: [...] })`.
+ * SOL transfer whose PDA `from` is signed by swig's sign CPI.
  */
 export function getSwigTransferSolInstruction(
   params: SwigTransferSolParams,
@@ -48,45 +41,24 @@ export function getSwigTransferSolInstruction(
 }
 
 export type SwigTransferTokenParams = {
-  /**
-   * The source token account — typically the ATA for
-   * `(mint, depositAddress)`. The swig program's signV1 CPI satisfies
-   * the signer requirement on the `authority` (the swig deposit
-   * address), so the source token account itself only needs the
-   * WRITABLE role.
-   */
+  /** Source token account, usually the deposit address ATA. */
   source: Address;
-  /** The destination token account (typically `(mint, to)`'s ATA). */
+  /** Destination token account, usually the recipient ATA. */
   destination: Address;
-  /** The SPL token mint. Used by `getTransferCheckedInstruction` to
-   *  cross-check the decimals at runtime. */
+  /** SPL token mint. */
   mint: Address;
-  /**
-   * The token-account owner — for swig-managed token accounts this is
-   * the swig wallet's deposit address (a PDA). Marked READONLY_SIGNER
-   * so the swig signV1 CPI satisfies the signer requirement at runtime.
-   */
+  /** Swig deposit PDA, marked signer for swig CPI. */
   authority: Address;
-  /** Raw token amount in base units (caller handles decimals). */
+  /** Raw token amount in base units. */
   amount: bigint;
-  /** Mint's decimals. Required by the Token program's TransferChecked
-   *  instruction to guard against decimal mis-encoding at the boundary. */
+  /** Mint decimals for TransferChecked. */
   decimals: number;
-  /**
-   * Optional token-program override (e.g. Token-2022). Defaults to
-   * the legacy Token program.
-   */
+  /** Optional token-program override, e.g. Token-2022. */
   tokenProgram?: Address;
 };
 
 /**
- * Builds an SPL Token `TransferChecked` instruction where `authority`
- * is a PDA (the swig deposit address) marked as READONLY_SIGNER. The
- * swig program's signV1 CPI satisfies the signer requirement at runtime.
- *
- * Power-user escape hatch — prefer `account.transferToken({mint, to,
- * amount, decimals, signWith})` which builds this internally (alongside
- * the createAssociatedTokenIdempotent prelude) and broadcasts in one call.
+ * TransferChecked whose PDA `authority` is signed by swig's sign CPI.
  */
 export function getSwigTransferTokenInstruction(
   params: SwigTransferTokenParams,
@@ -108,30 +80,20 @@ export function getSwigTransferTokenInstruction(
 }
 
 export type SwigCreateAssociatedTokenIdempotentParams = {
-  /** The sponsor fee-payer — funds rent for the ATA on creation. */
+  /** Sponsor fee payer; funds ATA rent when created. */
   payer: Address;
-  /** The associated token account address (use `findAssociatedTokenPda`). */
+  /** Associated token account address. */
   ata: Address;
-  /** The wallet that will own the ATA. */
+  /** ATA owner. */
   owner: Address;
-  /** The token mint. */
+  /** Token mint. */
   mint: Address;
-  /**
-   * Optional token-program override (e.g. Token-2022). Defaults to
-   * the legacy Token program.
-   */
+  /** Optional token-program override, e.g. Token-2022. */
   tokenProgram?: Address;
 };
 
 /**
- * Builds the Associated Token Account program's `CreateIdempotent`
- * instruction. Idempotent — a no-op when the ATA already exists, so it
- * can safely precede a `TransferChecked` without a pre-flight RPC to
- * check existence.
- *
- * `payer` is marked WRITABLE_SIGNER because the sponsor pays the rent
- * deposit; the surrounding `sponsorAndSend` flow ensures the sponsor
- * actually signs the wire transaction.
+ * Idempotent ATA create with sponsor fee payer marked as signer.
  */
 export function getSwigCreateAssociatedTokenIdempotentInstruction(
   params: SwigCreateAssociatedTokenIdempotentParams,

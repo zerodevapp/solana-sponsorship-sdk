@@ -37,9 +37,7 @@ import {
 const DEFAULT_FEE_PAYER_TTL_MS = 5 * 60_000;
 
 export type ZeroDevSponsorClientCacheConfig = {
-  /**
-   * Fee payer cache TTL. Default 5 minutes. Set to 0 to disable.
-   */
+  /** Fee payer cache TTL. Default 5 minutes. Set 0 to disable. */
   feePayerTtlMs?: number;
 };
 
@@ -47,30 +45,8 @@ export type ZeroDevSponsorClientConfig = {
   projectId: string;
   solanaRpcUrl?: string;
   /**
-   * Optional. Overrides the default
-   * https://rpc.zerodev.app/api/v3/svm/<projectId>/chain/<chainId> endpoint.
-   *
-   * Accepts either:
-   * - a static `string` — used as-is for every request (typical for local
-   *   sponsor binaries or a fixed staging deployment), or
-   * - a callable `(projectId, chainId) => string` — invoked once at client
-   *   construction with the resolved `projectId` / `chainId`. Use for
-   *   per-chain or per-environment templating without hard-coding URL
-   *   fragments at the call site.
-   *
-   * @example
-   * ```ts
-   * // Per-chain templating: route mainnet to a paid sponsor, devnet to
-   * // a free one — both keyed off the same projectId.
-   * createZeroDevSponsorClient({
-   *   projectId: "abc",
-   *   network: "mainnet",
-   *   sponsorshipRpcUrl: (projectId, chainId) =>
-   *     chainId === ChainId.SolanaMainnet
-   *       ? `https://prod-sponsor.example.com/${projectId}/${chainId}`
-   *       : `https://staging-sponsor.example.com/${projectId}/${chainId}`,
-   * });
-   * ```
+   * Sponsor RPC override. String is used as-is; function receives the resolved
+   * `projectId` and `chainId` once during client construction.
    */
   sponsorshipRpcUrl?: string | ((projectId: string, chainId: ChainId) => string);
   cache?: ZeroDevSponsorClientCacheConfig;
@@ -89,20 +65,12 @@ export interface ZeroDevSponsorClient {
     options?: SignatureConfirmationOptions,
   ): Promise<SignatureConfirmationResult>;
   sponsorAndSend(params: SponsorAndSendParams): Promise<SponsorAndSendResult>;
-  /**
-   * Returns the sponsor's fee payer address, served from cache when fresh.
-   */
+  /** Returns the sponsor fee payer, cached while fresh. */
   getFeePayer(): Promise<Address>;
-  /**
-   * Clears the cached fee payer so the next call refetches from the sponsor.
-   */
+  /** Clears the cached fee payer. */
   invalidateFeePayer(): void;
   /**
-   * Passkey account namespace — create/attach accounts and bootstrap
-   * sessions for WebAuthn-backed swig wallets. Owns a per-client
-   * `PasskeySigner` cache keyed by `credentialId` so
-   * `account.createSession({durationSlots})` resolves the signer
-   * without the caller threading it through.
+   * Passkey account namespace with a per-client signer cache.
    */
   readonly passkey: PasskeyNamespace;
 }
@@ -178,11 +146,7 @@ export function createZeroDevSponsorClient(
     invalidateFeePayer,
   };
 
-  // The namespace closes over the client so its methods can call
-  // `client.confirm`, `client.getFeePayer`, etc. Build the full client
-  // by mutation here — the type system sees `passkey` as required, but
-  // construction happens in two steps because the namespace needs the
-  // client reference at build time.
+  // Build in two steps because the passkey namespace closes over the client.
   const client = baseClient as ZeroDevSponsorClient;
   const signerCache = new Map<string, PasskeySigner>();
   (client as { passkey: PasskeyNamespace }).passkey = createPasskeyNamespace(
