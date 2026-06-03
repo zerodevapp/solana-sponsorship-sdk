@@ -5,11 +5,6 @@ import {
   createKeyPairSignerFromPrivateKeyBytes,
 } from "@solana/kit";
 
-// =========================================================================
-// Module-level stubs. fetchSwig + getSwigWalletAddress are stubbed because
-// attachAccount calls them; their return shape doesn't matter for export
-// /import which are pure helpers off the account.
-// =========================================================================
 const DEPOSIT_ADDR_A = address("SysvarRent111111111111111111111111111111111");
 const WALLET_A = address("So11111111111111111111111111111111111111112");
 const WALLET_B = address("SysvarS1otHashes111111111111111111111111111");
@@ -21,14 +16,12 @@ mock.module("@swig-wallet/kit", () => ({
 
 import { attachAccount } from "../../client/account";
 import { createZeroDevSponsorClient } from "../../client";
+import { ChainId } from "../../client/chain";
 import {
   MalformedSessionBlobError,
   WrongAccountError,
 } from "../../passkey/errors";
-import type {
-  PasskeyWallet,
-  SessionKey,
-} from "../../passkey/types";
+import type { PasskeyWallet, SessionKey } from "../../passkey/types";
 
 function makeWallet(addr: Address): PasskeyWallet {
   return {
@@ -45,6 +38,13 @@ function makeClient() {
   });
 }
 
+async function makeAccount(addr = WALLET_A) {
+  return attachAccount({
+    wallet: makeWallet(addr),
+    client: makeClient(),
+  });
+}
+
 async function makeExtractableSession(
   expiresAtSlot: bigint,
 ): Promise<SessionKey> {
@@ -54,21 +54,36 @@ async function makeExtractableSession(
 }
 
 function mockSlot(slot: number) {
-  globalThis.fetch = mock(async (_url: RequestInfo | URL, init?: RequestInit) => {
-    const body = JSON.parse((init?.body as string) || "{}");
-    if (body.method === "getSlot") {
+  globalThis.fetch = mock(
+    async (_url: RequestInfo | URL, init?: RequestInit) => {
+      const body = JSON.parse((init?.body as string) || "{}");
+      if (body.method === "getSlot") {
+        return new Response(
+          JSON.stringify({ jsonrpc: "2.0", id: body.id, result: slot }),
+        );
+      }
       return new Response(
-        JSON.stringify({ jsonrpc: "2.0", id: body.id, result: slot }),
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: body.id,
+          error: { code: -32601, message: "not mocked" },
+        }),
       );
-    }
-    return new Response(
-      JSON.stringify({
-        jsonrpc: "2.0",
-        id: body.id,
-        error: { code: -32601, message: "not mocked" },
-      }),
-    );
-  }) as typeof fetch;
+    },
+  ) as typeof fetch;
+}
+
+const VALID_SECRET = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+
+function validSessionBlob(overrides: Record<string, unknown> = {}) {
+  return JSON.stringify({
+    v: 2,
+    secret: VALID_SECRET,
+    expiresAtSlot: "100",
+    walletAddress: WALLET_A,
+    chainId: ChainId.SolanaDevnet,
+    ...overrides,
+  });
 }
 
 let originalFetch: typeof globalThis.fetch;
@@ -81,11 +96,7 @@ afterEach(() => {
 
 describe("account.exportSession", () => {
   it("serializes a session to JSON bound to this account", async () => {
-    const client = makeClient();
-    const account = await attachAccount({
-      wallet: makeWallet(WALLET_A),
-      client,
-    });
+    const account = await makeAccount();
     const session = await makeExtractableSession(5_000n);
 
     const blob = await account.exportSession(session);
@@ -95,23 +106,18 @@ describe("account.exportSession", () => {
     expect(parsed.walletAddress).toBe(account.address);
     expect(typeof parsed.secret).toBe("string");
     expect(parsed.expiresAtSlot).toBe("5000");
-    // chainId is now bound into the blob (devnet by default in this test).
     expect(typeof parsed.chainId).toBe("number");
   });
 });
 
 describe("account.importSession", () => {
   it("round-trips an exported session back to a working SessionKey", async () => {
-    const client = makeClient();
-    const account = await attachAccount({
-      wallet: makeWallet(WALLET_A),
-      client,
-    });
+    const account = await makeAccount();
     const session = await makeExtractableSession(5_000n);
     const originalAddress = session.signer.address;
 
     const blob = await account.exportSession(session);
-    mockSlot(0); // currentSlot well before expiry
+    mockSlot(0);
 
     const imported = await account.importSession(blob);
     expect(imported.signer.address).toBe(originalAddress);
@@ -119,15 +125,8 @@ describe("account.importSession", () => {
   });
 
   it("throws WrongAccountError when blob was bound to a different account", async () => {
-    const client = makeClient();
-    const accountA = await attachAccount({
-      wallet: makeWallet(WALLET_A),
-      client,
-    });
-    const accountB = await attachAccount({
-      wallet: makeWallet(WALLET_B),
-      client,
-    });
+    const accountA = await makeAccount(WALLET_A);
+    const accountB = await makeAccount(WALLET_B);
     const session = await makeExtractableSession(5_000n);
 
     const blob = await accountA.exportSession(session);
@@ -139,111 +138,51 @@ describe("account.importSession", () => {
   });
 
   it("throws MalformedSessionBlobError on structurally invalid input", async () => {
-    const client = makeClient();
-    const account = await attachAccount({
-      wallet: makeWallet(WALLET_A),
-      client,
-    });
-
-    // Invalid JSON.
-    await expect(account.importSession("not json {")).rejects.toBeInstanceOf(
-      MalformedSessionBlobError,
-    );
-
-    // JSON null / array / scalar — not an object.
-    await expect(account.importSession("null")).rejects.toBeInstanceOf(
-      MalformedSessionBlobError,
-    );
-    await expect(account.importSession("[]")).rejects.toBeInstanceOf(
-      MalformedSessionBlobError,
-    );
-    await expect(account.importSession('"hello"')).rejects.toBeInstanceOf(
-      MalformedSessionBlobError,
-    );
-
-    // Object missing required fields / wrong types.
-    await expect(
-      account.importSession(JSON.stringify({})),
-    ).rejects.toBeInstanceOf(MalformedSessionBlobError);
-    await expect(
-      account.importSession(
-        JSON.stringify({
-          v: 1,
-          secret: "abc",
-          expiresAtSlot: "100",
-          walletAddress: undefined,
-        }),
-      ),
-    ).rejects.toBeInstanceOf(MalformedSessionBlobError);
-    await expect(
-      account.importSession(
+    const account = await makeAccount();
+    const malformedCases = [
+      ["invalid JSON", "not json {"],
+      ["null", "null"],
+      ["array", "[]"],
+      ["scalar", '"hello"'],
+      ["missing fields", JSON.stringify({})],
+      ["unsupported version", validSessionBlob({ v: 1 })],
+      ["non-string secret", validSessionBlob({ secret: 123 })],
+      [
+        "missing chainId",
         JSON.stringify({
           v: 2,
-          secret: "abc",
+          secret: VALID_SECRET,
           expiresAtSlot: "100",
           walletAddress: WALLET_A,
         }),
-      ),
-    ).rejects.toBeInstanceOf(MalformedSessionBlobError);
-    await expect(
-      account.importSession(
-        JSON.stringify({
-          v: 1,
-          secret: 123,
-          expiresAtSlot: "100",
-          walletAddress: WALLET_A,
-        }),
-      ),
-    ).rejects.toBeInstanceOf(MalformedSessionBlobError);
+      ],
+      ["non-number chainId", validSessionBlob({ chainId: "devnet" })],
+    ] as const;
+
+    for (const [, blob] of malformedCases) {
+      await expect(account.importSession(blob)).rejects.toBeInstanceOf(
+        MalformedSessionBlobError,
+      );
+    }
   });
 
   it("wraps non-numeric expiresAtSlot in MalformedSessionBlobError (BigInt SyntaxError leakage guard)", async () => {
-    const client = makeClient();
-    const account = await attachAccount({
-      wallet: makeWallet(WALLET_A),
-      client,
-    });
+    const account = await makeAccount();
     mockSlot(0);
 
-    // NB: `BigInt('')` is `0n` and `BigInt('0x10')` is `16n` — both
-    // parse successfully and would hit `SessionExpiredError` instead.
-    // Only test inputs the spec actually rejects with `SyntaxError`.
     for (const bad of ["abc", "1.5", "1e3", "true"]) {
       await expect(
-        account.importSession(
-          JSON.stringify({
-            v: 1,
-            // 32 bytes base64url so a valid expiresAtSlot would actually
-            // exercise the BigInt parse path that we're checking.
-            secret: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
-            expiresAtSlot: bad,
-            walletAddress: WALLET_A,
-          }),
-        ),
+        account.importSession(validSessionBlob({ expiresAtSlot: bad })),
       ).rejects.toBeInstanceOf(MalformedSessionBlobError);
     }
   });
 
   it("wraps invalid base64 secret in MalformedSessionBlobError (atob DOMException leakage guard)", async () => {
-    const client = makeClient();
-    const account = await attachAccount({
-      wallet: makeWallet(WALLET_A),
-      client,
-    });
+    const account = await makeAccount();
     mockSlot(0);
 
-    // `***` contains characters outside the base64url alphabet — `atob`
-    // throws `InvalidCharacterError`. Must surface as a wrapped
-    // MalformedSessionBlobError, not raw DOMException.
     await expect(
-      account.importSession(
-        JSON.stringify({
-          v: 1,
-          secret: "***",
-          expiresAtSlot: "100",
-          walletAddress: WALLET_A,
-        }),
-      ),
+      account.importSession(validSessionBlob({ secret: "***" })),
     ).rejects.toBeInstanceOf(MalformedSessionBlobError);
   });
 });

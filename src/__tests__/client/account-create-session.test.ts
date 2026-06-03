@@ -1,9 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, mock } from "bun:test";
-import {
-  type Address,
-  address,
-  generateKeyPairSigner,
-} from "@solana/kit";
+import { type Address, address, generateKeyPairSigner } from "@solana/kit";
 
 import { testPasskeyKeypair } from "../passkey/helpers";
 import {
@@ -11,14 +7,9 @@ import {
   DEFAULT_WALLET_SIGNATURE,
   installFetchHarness,
   type HarnessHandle,
+  type HarnessKnobs,
 } from "./helpers";
 
-// =========================================================================
-// Module-level @swig-wallet/kit stub. `mock.module` runs at module load,
-// so the factory has to be wired up here; per-test knobs are pushed in
-// via `setKnobs(...)` in `beforeEach`. Default knobs return a single
-// session-based role so `requireSessionPasskeyRoleId` resolves cleanly.
-// =========================================================================
 const swigMock = buildSwigKitMockFactory({
   rolesByAuthority: [{ id: 0, isSessionBased: () => true }],
 });
@@ -27,10 +18,7 @@ mock.module("@swig-wallet/kit", swigMock.factory);
 import { attachAccount } from "../../client/account";
 import { createZeroDevSponsorClient } from "../../client";
 import { MAX_SESSION_SLOTS } from "../../passkey/constants";
-import type {
-  PasskeySigner,
-  PasskeyWallet,
-} from "../../passkey/types";
+import type { PasskeySigner, PasskeyWallet } from "../../passkey/types";
 
 const TEST_SIGNATURE = DEFAULT_WALLET_SIGNATURE;
 const WALLET_ADDR = address("So11111111111111111111111111111111111111112");
@@ -67,6 +55,20 @@ function makeClient() {
   });
 }
 
+async function setupCreateSessionTest(opts: Partial<HarnessKnobs> = {}) {
+  harness = installFetchHarness({
+    feePayer: TEST_FEE_PAYER,
+    currentSlot: 100,
+    ...opts,
+  });
+  const pub = testPasskeyKeypair().publicKey;
+  const account = await attachAccount({
+    wallet: makeWallet(pub),
+    client: makeClient(),
+  });
+  return { account, passkeySigner: makePasskeySigner(pub) };
+}
+
 beforeEach(async () => {
   swigMock.reset();
   swigMock.setKnobs({
@@ -82,38 +84,17 @@ afterEach(() => {
 
 describe("account.createSession", () => {
   it("honors the client fee-payer cache (no zd_getFeePayer per session create after warm)", async () => {
-    harness = installFetchHarness({
-      feePayer: TEST_FEE_PAYER,
-      currentSlot: 100,
-    });
-    const client = makeClient();
-    const pub = testPasskeyKeypair().publicKey;
-    const account = await attachAccount({
-      wallet: makeWallet(pub),
-      client,
-    });
-    const passkeySigner = makePasskeySigner(pub);
+    const { account, passkeySigner } = await setupCreateSessionTest();
 
     await account.createSession({ durationSlots: 1_000n, passkeySigner });
     await account.createSession({ durationSlots: 1_000n, passkeySigner });
 
-    // Cache TTL is 5 minutes; the second create must hit cache.
     expect(harness.countCalls("zd_getFeePayer")).toBeLessThanOrEqual(1);
     expect(swigMock.counters.getCreateSessionInstructionsCalls).toBe(2);
   });
 
   it("rejects durationSlots > MAX_SESSION_SLOTS", async () => {
-    harness = installFetchHarness({
-      feePayer: TEST_FEE_PAYER,
-      currentSlot: 100,
-    });
-    const client = makeClient();
-    const pub = testPasskeyKeypair().publicKey;
-    const account = await attachAccount({
-      wallet: makeWallet(pub),
-      client,
-    });
-    const passkeySigner = makePasskeySigner(pub);
+    const { account, passkeySigner } = await setupCreateSessionTest();
 
     await expect(
       account.createSession({
@@ -124,17 +105,7 @@ describe("account.createSession", () => {
   });
 
   it("rejects durationSlots <= 0 (zero/negative produces a session that's expired on creation)", async () => {
-    harness = installFetchHarness({
-      feePayer: TEST_FEE_PAYER,
-      currentSlot: 100,
-    });
-    const client = makeClient();
-    const pub = testPasskeyKeypair().publicKey;
-    const account = await attachAccount({
-      wallet: makeWallet(pub),
-      client,
-    });
-    const passkeySigner = makePasskeySigner(pub);
+    const { account, passkeySigner } = await setupCreateSessionTest();
 
     await expect(
       account.createSession({ durationSlots: 0n, passkeySigner }),
@@ -145,17 +116,9 @@ describe("account.createSession", () => {
   });
 
   it("returns { session, signature } shape with the expected fields", async () => {
-    harness = installFetchHarness({
-      feePayer: TEST_FEE_PAYER,
+    const { account, passkeySigner } = await setupCreateSessionTest({
       currentSlot: 500,
     });
-    const client = makeClient();
-    const pub = testPasskeyKeypair().publicKey;
-    const account = await attachAccount({
-      wallet: makeWallet(pub),
-      client,
-    });
-    const passkeySigner = makePasskeySigner(pub);
 
     const result = await account.createSession({
       durationSlots: 1_000n,
@@ -169,46 +132,26 @@ describe("account.createSession", () => {
   });
 
   it("confirms the session-create broadcast before returning (no race for the next account.send)", async () => {
-    // Status mock returns null (still pending) on the first poll, then
-    // confirmed — the createSession promise should not resolve until the
-    // confirmation poll observes 'confirmed'.
-    harness = installFetchHarness({
-      feePayer: TEST_FEE_PAYER,
+    const { account, passkeySigner } = await setupCreateSessionTest({
       currentSlot: 500,
       statusQueue: [null, { confirmationStatus: "confirmed", err: null }],
     });
-
-    const client = makeClient();
-    const pub = testPasskeyKeypair().publicKey;
-    const account = await attachAccount({
-      wallet: makeWallet(pub),
-      client,
-    });
-    const passkeySigner = makePasskeySigner(pub);
 
     await account.createSession({
       durationSlots: 1_000n,
       passkeySigner,
       confirm: { intervalMs: 0, maxAttempts: 5 },
     });
-    expect(harness.countCalls("getSignatureStatuses")).toBeGreaterThanOrEqual(2);
+    expect(harness.countCalls("getSignatureStatuses")).toBeGreaterThanOrEqual(
+      2,
+    );
   });
 
   it("throws SessionConfirmationError on confirmation timeout (kind: 'timeout')", async () => {
-    harness = installFetchHarness({
-      feePayer: TEST_FEE_PAYER,
+    const { account, passkeySigner } = await setupCreateSessionTest({
       currentSlot: 500,
-      // Always pending → exhausts maxAttempts → timeout.
       statusQueue: [null],
     });
-
-    const client = makeClient();
-    const pub = testPasskeyKeypair().publicKey;
-    const account = await attachAccount({
-      wallet: makeWallet(pub),
-      client,
-    });
-    const passkeySigner = makePasskeySigner(pub);
 
     await expect(
       account.createSession({
@@ -224,17 +167,9 @@ describe("account.createSession", () => {
   });
 
   it("opts out of confirmation when confirm: false (no getSignatureStatuses call)", async () => {
-    harness = installFetchHarness({
-      feePayer: TEST_FEE_PAYER,
+    const { account, passkeySigner } = await setupCreateSessionTest({
       currentSlot: 500,
     });
-    const client = makeClient();
-    const pub = testPasskeyKeypair().publicKey;
-    const account = await attachAccount({
-      wallet: makeWallet(pub),
-      client,
-    });
-    const passkeySigner = makePasskeySigner(pub);
 
     await account.createSession({
       durationSlots: 1_000n,
@@ -244,4 +179,3 @@ describe("account.createSession", () => {
     expect(harness.countCalls("getSignatureStatuses")).toBe(0);
   });
 });
-

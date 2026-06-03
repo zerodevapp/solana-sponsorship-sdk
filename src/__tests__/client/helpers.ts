@@ -1,25 +1,3 @@
-// =========================================================================
-// Shared test harness for the `client.passkey.*` test suites.
-//
-// Two pieces:
-//
-// 1. `installFetchHarness(...)` — a `globalThis.fetch` mock that handles the
-//    JSON-RPC methods every passkey-flow test depends on
-//    (`zd_getFeePayer`, `zd_sponsorSolanaTransaction`, `getLatestBlockhash`,
-//    `getSlot`, `getSignatureStatuses`). Unknown methods return a
-//    `-32601 Method not found` envelope.
-//
-// 2. `buildSwigKitMockFactory(...)` — a factory that returns the same
-//    `@swig-wallet/kit` stub object across the test suites. bun's
-//    `mock.module(...)` must still be called at top-of-file in each test
-//    file (it runs at module load), but the body it passes through is the
-//    shared factory; per-test state lives in the factory's closure and is
-//    mutated via `setKnobs(...)`.
-//
-// Behaviour parity with the originals is the goal — nothing here should
-// change runtime behaviour of the SDK; this just compresses the duplicated
-// boilerplate.
-// =========================================================================
 import { mock } from "bun:test";
 import {
   address,
@@ -28,15 +6,12 @@ import {
   type IInstruction,
 } from "@solana/kit";
 
-// ---------------------------------------------------------------------------
-// Fetch harness
-// ---------------------------------------------------------------------------
+export type SignatureStatus = {
+  confirmationStatus: "processed" | "confirmed" | "finalized";
+  err: unknown;
+} | null;
 
-export type SignatureStatus =
-  | { confirmationStatus: "processed" | "confirmed" | "finalized"; err: unknown }
-  | null;
-
-export type SponsoredCall = { method: string; params: unknown };
+export type RpcCall = { method: string; params: unknown };
 
 export type HarnessKnobs = {
   currentSlot?: number;
@@ -44,30 +19,18 @@ export type HarnessKnobs = {
   walletSignature?: string;
   sessionSignature?: string;
   blockhash?: string;
-  /**
-   * Status sequence consumed by successive `getSignatureStatuses` calls.
-   * Once exhausted, the last value (or `null`) is returned for every
-   * subsequent poll. Defaults to one `{confirmationStatus: 'confirmed', err:
-   * null}` so tests don't have to think about confirmation by default.
-   */
   statusQueue?: SignatureStatus[];
-  /** Override sponsor response per-call (1-indexed). Return a `Response`. */
   onSponsorshipRequest?: (counter: number) => Response | null;
-  /** Override sig-status response per-call (1-indexed). Return a `Response`. */
   onGetSignatureStatuses?: (counter: number) => Response | null;
-  /** If supplied, the harness throws this error from `getSignatureStatuses`. */
   signatureStatusError?: Error;
-  /** Force every sponsor call to return a JSON-RPC error envelope. */
   sponsorshipShouldFail?: boolean;
   sponsorshipFailureMessage?: string;
 };
 
 export type HarnessHandle = {
-  calls: SponsoredCall[];
+  calls: RpcCall[];
   countCalls(method: string): number;
-  /** Mutate `currentSlot` in-flight (rarely needed; mostly for completeness). */
   advanceSlot(by: number): void;
-  /** Restore the prior `globalThis.fetch`. Idempotent. */
   restore(): void;
 };
 
@@ -97,75 +60,79 @@ export function installFetchHarness(knobs: HarnessKnobs = {}): HarnessHandle {
     throw new Error("installFetchHarness: knobs.feePayer is required");
   }
 
-  const calls: SponsoredCall[] = [];
+  const calls: RpcCall[] = [];
   let sponsorCallCount = 0;
   let statusCallCount = 0;
 
-  const fetchMock = mock(async (_url: RequestInfo | URL, init?: RequestInit) => {
-    const body = JSON.parse((init?.body as string) || "{}");
-    calls.push({ method: body.method, params: body.params });
+  const fetchMock = mock(
+    async (_url: RequestInfo | URL, init?: RequestInit) => {
+      const body = JSON.parse((init?.body as string) || "{}");
+      calls.push({ method: body.method, params: body.params });
 
-    if (body.method === "zd_getFeePayer") {
-      return jsonRpcResult(body.id, { feePayer });
-    }
-    if (body.method === "zd_sponsorSolanaTransaction") {
-      sponsorCallCount++;
-      const override = knobs.onSponsorshipRequest?.(sponsorCallCount);
-      if (override) return override;
-      if (knobs.sponsorshipShouldFail) {
-        return jsonRpcError(
-          body.id,
-          -1,
-          knobs.sponsorshipFailureMessage ?? "simulated sponsorship failure",
-        );
+      if (body.method === "zd_getFeePayer") {
+        return jsonRpcResult(body.id, { feePayer });
       }
-      // Default: 1st call = wallet sig, 2nd = session sig, subsequent = wallet sig.
-      const signature =
-        sponsorCallCount === 2 ? sessionSignature : walletSignature;
-      return jsonRpcResult(body.id, {
-        signature,
-        feePayer,
-        fee: 5000,
-        message: "encodedWireTx",
-      });
-    }
-    if (body.method === "getLatestBlockhash") {
-      return jsonRpcResult(body.id, {
-        context: { slot: currentSlot },
-        value: { blockhash, lastValidBlockHeight: 100 },
-      });
-    }
-    if (body.method === "getSlot") {
-      return jsonRpcResult(body.id, currentSlot);
-    }
-    if (body.method === "getSignatureStatuses") {
-      statusCallCount++;
-      if (knobs.signatureStatusError) throw knobs.signatureStatusError;
-      const override = knobs.onGetSignatureStatuses?.(statusCallCount);
-      if (override) return override;
-      const queue = knobs.statusQueue;
-      const queuedIndex = queue
-        ? Math.min(statusCallCount - 1, queue.length - 1)
-        : -1;
-      const queued: SignatureStatus =
-        queue && queue.length > 0
-          ? queue[queuedIndex]
-          : { confirmationStatus: "confirmed", err: null };
-      const value =
-        queued === null
-          ? [null]
-          : [
-              {
-                confirmations: 1,
-                slot: currentSlot,
-                status: { Ok: null },
-                ...queued,
-              },
-            ];
-      return jsonRpcResult(body.id, { context: { slot: currentSlot }, value });
-    }
-    return jsonRpcError(body.id, -32601, `Method not found: ${body.method}`);
-  });
+      if (body.method === "zd_sponsorSolanaTransaction") {
+        sponsorCallCount++;
+        const override = knobs.onSponsorshipRequest?.(sponsorCallCount);
+        if (override) return override;
+        if (knobs.sponsorshipShouldFail) {
+          return jsonRpcError(
+            body.id,
+            -1,
+            knobs.sponsorshipFailureMessage ?? "simulated sponsorship failure",
+          );
+        }
+        const signature =
+          sponsorCallCount === 2 ? sessionSignature : walletSignature;
+        return jsonRpcResult(body.id, {
+          signature,
+          feePayer,
+          fee: 5000,
+          message: "encodedWireTx",
+        });
+      }
+      if (body.method === "getLatestBlockhash") {
+        return jsonRpcResult(body.id, {
+          context: { slot: currentSlot },
+          value: { blockhash, lastValidBlockHeight: 100 },
+        });
+      }
+      if (body.method === "getSlot") {
+        return jsonRpcResult(body.id, currentSlot);
+      }
+      if (body.method === "getSignatureStatuses") {
+        statusCallCount++;
+        if (knobs.signatureStatusError) throw knobs.signatureStatusError;
+        const override = knobs.onGetSignatureStatuses?.(statusCallCount);
+        if (override) return override;
+        const queue = knobs.statusQueue;
+        const queuedIndex = queue
+          ? Math.min(statusCallCount - 1, queue.length - 1)
+          : -1;
+        const queued: SignatureStatus =
+          queue && queue.length > 0
+            ? queue[queuedIndex]
+            : { confirmationStatus: "confirmed", err: null };
+        const value =
+          queued === null
+            ? [null]
+            : [
+                {
+                  confirmations: 1,
+                  slot: currentSlot,
+                  status: { Ok: null },
+                  ...queued,
+                },
+              ];
+        return jsonRpcResult(body.id, {
+          context: { slot: currentSlot },
+          value,
+        });
+      }
+      return jsonRpcError(body.id, -32601, `Method not found: ${body.method}`);
+    },
+  );
 
   globalThis.fetch = fetchMock as typeof fetch;
 
@@ -183,10 +150,6 @@ export function installFetchHarness(knobs: HarnessKnobs = {}): HarnessHandle {
   };
 }
 
-// ---------------------------------------------------------------------------
-// @swig-wallet/kit mock factory
-// ---------------------------------------------------------------------------
-
 const SWIG_PROGRAM = address("swigypWHEksbC64pWKwah1WTeh9JXwx8H1rJHLdbQMB");
 const DEFAULT_DEPOSIT_ADDR = address(
   "SysvarRent111111111111111111111111111111111",
@@ -196,23 +159,14 @@ export type FakeRole = { id: number; isSessionBased: () => boolean };
 
 export type SwigKitMockKnobs = {
   rolesByAuthority?: FakeRole[];
-  /** Custom override for `findRolesByAuthorityAddress`. */
   findRolesByAuthorityAddress?: (publicKeyBytes: Uint8Array) => FakeRole[];
-  /** Custom override for `findRoleBySessionKey`. */
   findRoleBySessionKey?: (sessionKey: Address) => FakeRole | null;
-  /** Custom override for `findRolesByEd25519SignerPk`. */
   findRolesByEd25519SignerPk?: (signerKey: Address) => FakeRole[];
-  /** When true, the next `getCreateSessionInstructions` call throws. */
   sessionCreationShouldFail?: boolean;
-  /** When set, `getCreateSessionInstructions` throws this error if `walletConfirmed` is false. */
   sessionRequiresConfirmedWallet?: boolean;
-  /** Mutable flag the test mock checks before calling the session builder. */
   walletConfirmed?: boolean;
-  /** Hook to inspect/spy on `withCreateSwigInstruction` args. */
   onWithCreateSwigInstruction?: (args: unknown) => void;
-  /** Hook to inspect `getCreateSessionInstructions` args (parent role, etc.). */
   onGetCreateSessionInstructions?: (args: unknown[]) => void;
-  /** Override the resolved deposit address (defaults to a placeholder). */
   depositAddress?: Address;
 };
 
@@ -226,13 +180,11 @@ export type SwigKitMockCounters = Readonly<{
 }>;
 
 export type SwigKitMockFactory = {
-  /** Pass this into `mock.module("@swig-wallet/kit", factory.factory)`. */
   factory: () => Record<string, unknown>;
   setKnobs(knobs: SwigKitMockKnobs): void;
+  patchKnobs(knobs: SwigKitMockKnobs): void;
   reset(): void;
-  /** Read-only counters, snapshot via spread when needed. */
   readonly counters: SwigKitMockCounters;
-  /** Mutate `walletConfirmed` from outside (used by the wallet-confirmation test). */
   setWalletConfirmed(value: boolean): void;
 };
 
@@ -244,8 +196,6 @@ const DEFAULT_ROLES: FakeRole[] = [
 export function buildSwigKitMockFactory(
   initialKnobs: SwigKitMockKnobs = {},
 ): SwigKitMockFactory {
-  // Single mutable state object — counters and knobs both live here so the
-  // factory closure captures references that survive per-test resets.
   const state = {
     knobs: { ...initialKnobs } as SwigKitMockKnobs,
     counters: {
@@ -270,10 +220,7 @@ export function buildSwigKitMockFactory(
           {
             programAddress: SWIG_PROGRAM,
             accounts: [],
-            data: new Uint8Array([
-              0x42,
-              state.counters.addAuthorityCalls + 1,
-            ]),
+            data: new Uint8Array([0x42, state.counters.addAuthorityCalls + 1]),
           },
         ];
       },
@@ -336,10 +283,6 @@ export function buildSwigKitMockFactory(
         };
         return [ix];
       },
-      // Plain swig-program CPI with no extra signers — enough for tests
-      // that drive `account.send` / `account.transferSol` past role
-      // selection and into `sponsorAndSend` without exercising the real
-      // sign-instruction shape.
       getSignInstructions: async () => [
         {
           programAddress: SWIG_PROGRAM,
@@ -354,6 +297,9 @@ export function buildSwigKitMockFactory(
     factory,
     setKnobs(knobs) {
       state.knobs = { ...knobs };
+    },
+    patchKnobs(knobs) {
+      state.knobs = { ...state.knobs, ...knobs };
     },
     reset() {
       state.knobs = {};

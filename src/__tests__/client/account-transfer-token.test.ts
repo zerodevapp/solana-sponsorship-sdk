@@ -11,14 +11,16 @@ import {
   findAssociatedTokenPda,
   TOKEN_PROGRAM_ADDRESS,
 } from "@solana-program/token";
+import {
+  DEFAULT_WALLET_SIGNATURE,
+  HARNESS_DEPOSIT_ADDRESS,
+  HARNESS_SWIG_PROGRAM,
+  installFetchHarness,
+  type HarnessHandle,
+} from "./helpers";
 
-// =========================================================================
-// Module-level stubs for @swig-wallet/kit. Mirrors the boilerplate in
-// account-send.test.ts so the swig sign-CPI wrapping is exercised end-to-end
-// without standing up a real swig program.
-// =========================================================================
-const DEPOSIT_ADDR = address("SysvarRent111111111111111111111111111111111");
-const SWIG_PROGRAM = address("swigypWHEksbC64pWKwah1WTeh9JXwx8H1rJHLdbQMB");
+const DEPOSIT_ADDR = HARNESS_DEPOSIT_ADDRESS;
+const SWIG_PROGRAM = HARNESS_SWIG_PROGRAM;
 
 type FakeRole = { id: number; isSessionBased: () => boolean };
 type FakeSwig = {
@@ -64,7 +66,7 @@ mock.module("@swig-wallet/kit", () => {
 
 const PASSKEY_PUBLIC_KEY = new Uint8Array([2, ...new Array(32).fill(7)]);
 
-import { attachAccount } from "../../client/account";
+import { attachAccount, type PasskeyAccount } from "../../client/account";
 import { createZeroDevSponsorClient } from "../../client";
 import type {
   PasskeySigner,
@@ -72,12 +74,12 @@ import type {
   SessionKey,
 } from "../../passkey/types";
 
-const TEST_BLOCKHASH = "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi";
-const TEST_SIGNATURE = "1".repeat(64);
+const TEST_SIGNATURE = DEFAULT_WALLET_SIGNATURE;
 const WALLET_ADDR = address("So11111111111111111111111111111111111111112");
 const MINT = address("So11111111111111111111111111111111111111112");
 const RECIPIENT = address("SysvarS1otHashes111111111111111111111111111");
 let TEST_FEE_PAYER: Address;
+let harness: HarnessHandle | undefined;
 
 function makeWallet(): PasskeyWallet {
   return {
@@ -107,7 +109,9 @@ function makePasskeySigner(publicKeyBytes = PASSKEY_PUBLIC_KEY): PasskeySigner {
   };
 }
 
-function swigInstruction(accounts: IInstruction["accounts"] = []): IInstruction {
+function swigInstruction(
+  accounts: IInstruction["accounts"] = [],
+): IInstruction {
   return {
     programAddress: SWIG_PROGRAM,
     accounts,
@@ -121,83 +125,12 @@ function signerInstruction(signer: Address): IInstruction {
   ]);
 }
 
-type SponsoredCall = { method: string; params: unknown[] };
-
 function setupHappyPath(opts: { currentSlot?: number } = {}) {
-  const calls: SponsoredCall[] = [];
-  const currentSlot = opts.currentSlot ?? 100;
-
-  const fetchMock = mock(
-    async (_url: RequestInfo | URL, init?: RequestInit) => {
-      const body = JSON.parse((init?.body as string) || "{}");
-      calls.push({ method: body.method, params: body.params });
-
-      if (body.method === "zd_getFeePayer") {
-        return new Response(
-          JSON.stringify({
-            jsonrpc: "2.0",
-            id: body.id,
-            result: { feePayer: TEST_FEE_PAYER },
-          }),
-        );
-      }
-      if (body.method === "zd_sponsorSolanaTransaction") {
-        return new Response(
-          JSON.stringify({
-            jsonrpc: "2.0",
-            id: body.id,
-            result: {
-              signature: TEST_SIGNATURE,
-              feePayer: TEST_FEE_PAYER,
-              fee: 5000,
-              message: "encodedWireTx",
-            },
-          }),
-        );
-      }
-      if (body.method === "getLatestBlockhash") {
-        return new Response(
-          JSON.stringify({
-            jsonrpc: "2.0",
-            id: body.id,
-            result: {
-              context: { slot: currentSlot },
-              value: {
-                blockhash: TEST_BLOCKHASH,
-                lastValidBlockHeight: 100,
-              },
-            },
-          }),
-        );
-      }
-      if (body.method === "getSlot") {
-        return new Response(
-          JSON.stringify({ jsonrpc: "2.0", id: body.id, result: currentSlot }),
-        );
-      }
-      if (body.method === "getSignatureStatuses") {
-        return new Response(
-          JSON.stringify({
-            jsonrpc: "2.0",
-            id: body.id,
-            result: {
-              context: { slot: currentSlot },
-              value: [{ confirmationStatus: "confirmed", err: null }],
-            },
-          }),
-        );
-      }
-      return new Response(
-        JSON.stringify({
-          jsonrpc: "2.0",
-          id: body.id,
-          error: { code: -32601, message: `Method not found: ${body.method}` },
-        }),
-      );
-    },
-  );
-  globalThis.fetch = fetchMock as typeof fetch;
-  return { calls };
+  harness = installFetchHarness({
+    feePayer: TEST_FEE_PAYER,
+    currentSlot: opts.currentSlot ?? 100,
+  });
+  return harness;
 }
 
 function makeClient() {
@@ -207,9 +140,54 @@ function makeClient() {
   });
 }
 
-let originalFetch: typeof globalThis.fetch;
+async function setupTransferTokenTest() {
+  const h = setupHappyPath();
+  const session = await makeSession();
+  returnedSignInstructions = [signerInstruction(session.signer.address)];
+  const account = await attachAccount({
+    wallet: makeWallet(),
+    client: makeClient(),
+  });
+  return { account, session, harness: h };
+}
+
+async function transferWithSession(
+  account: PasskeyAccount,
+  session: SessionKey,
+  opts: {
+    amount?: bigint;
+    decimals?: number;
+    tokenProgram?: Address;
+  } = {},
+) {
+  return account.transferToken({
+    mint: MINT,
+    to: RECIPIENT,
+    amount: opts.amount ?? 1n,
+    decimals: opts.decimals ?? 6,
+    signWith: session,
+    confirm: false,
+    ...(opts.tokenProgram ? { tokenProgram: opts.tokenProgram } : {}),
+  });
+}
+
+function forwardedInnerIxs(): [IInstruction, IInstruction] {
+  expect(lastForwardedInnerIxs).toHaveLength(2);
+  return lastForwardedInnerIxs as [IInstruction, IInstruction];
+}
+
+function lastRoleId(): number {
+  const [, roleId] = getSignInstructionsArgs as [
+    unknown,
+    number,
+    unknown[],
+    boolean,
+    unknown,
+  ];
+  return roleId;
+}
+
 beforeEach(async () => {
-  originalFetch = globalThis.fetch;
   const sponsorKp = await generateKeyPairSigner();
   TEST_FEE_PAYER = sponsorKp.address;
   stubSwig = {
@@ -222,73 +200,29 @@ beforeEach(async () => {
   lastForwardedInnerIxs = [];
 });
 afterEach(() => {
-  globalThis.fetch = originalFetch;
+  harness?.restore();
+  harness = undefined;
 });
 
 describe("account.transferToken", () => {
-  it("is exposed on PasskeyAccount", async () => {
-    setupHappyPath();
-    const client = makeClient();
-    const account = await attachAccount({
-      wallet: makeWallet(),
-      client,
-    });
-
-    expect(typeof account.transferToken).toBe("function");
-  });
-
   it("builds [createAssociatedTokenIdempotent, transferChecked] inner ixs and broadcasts through the sponsor", async () => {
-    const { calls } = setupHappyPath();
-    const client = makeClient();
-    const session = await makeSession();
-    returnedSignInstructions = [signerInstruction(session.signer.address)];
-    const account = await attachAccount({
-      wallet: makeWallet(),
-      client,
-    });
+    const { account, session, harness: h } = await setupTransferTokenTest();
 
-    const result = await account.transferToken({
-      mint: MINT,
-      to: RECIPIENT,
+    const result = await transferWithSession(account, session, {
       amount: 1_000_000n,
-      decimals: 6,
-      signWith: session,
-      confirm: false,
     });
 
-    // Two inner ixs: ATA-create-idempotent prelude, then transferChecked.
-    expect(lastForwardedInnerIxs).toHaveLength(2);
-
-    const [createIx, transferIx] = lastForwardedInnerIxs;
+    const [createIx, transferIx] = forwardedInnerIxs();
     expect(createIx.programAddress).toBe(ASSOCIATED_TOKEN_PROGRAM_ADDRESS);
     expect(transferIx.programAddress).toBe(TOKEN_PROGRAM_ADDRESS);
-
-    // Sponsor broadcast actually happened.
-    const sponsorCall = calls.find(
-      (c) => c.method === "zd_sponsorSolanaTransaction",
-    );
-    expect(sponsorCall).toBeDefined();
+    expect(h.countCalls("zd_sponsorSolanaTransaction")).toBe(1);
     expect(result.signature).toBe(TEST_SIGNATURE);
   });
 
   it("derives the source token account from (mint, depositAddress) — NOT depositAddress itself", async () => {
-    setupHappyPath();
-    const client = makeClient();
-    const session = await makeSession();
-    returnedSignInstructions = [signerInstruction(session.signer.address)];
-    const account = await attachAccount({
-      wallet: makeWallet(),
-      client,
-    });
+    const { account, session } = await setupTransferTokenTest();
 
-    await account.transferToken({
-      mint: MINT,
-      to: RECIPIENT,
-      amount: 1n,
-      decimals: 6,
-      signWith: session,
-      confirm: false,
-    });
+    await transferWithSession(account, session);
 
     const [expectedSourceAta] = await findAssociatedTokenPda({
       mint: MINT,
@@ -301,63 +235,30 @@ describe("account.transferToken", () => {
       tokenProgram: TOKEN_PROGRAM_ADDRESS,
     });
 
-    const [, transferIx] = lastForwardedInnerIxs;
-    // TransferChecked account layout: [source, mint, destination, authority]
+    const [, transferIx] = forwardedInnerIxs();
     expect(transferIx.accounts?.[0]?.address).toBe(expectedSourceAta);
     expect(transferIx.accounts?.[0]?.address).not.toBe(account.depositAddress);
     expect(transferIx.accounts?.[1]?.address).toBe(MINT);
     expect(transferIx.accounts?.[2]?.address).toBe(expectedDestAta);
-    // Authority is the deposit address — swig signV1 CPI satisfies the
-    // signer requirement at runtime.
     expect(transferIx.accounts?.[3]?.address).toBe(account.depositAddress);
     expect(transferIx.accounts?.[3]?.role).toBe(AccountRole.READONLY_SIGNER);
   });
 
   it("encodes decimals + amount on the TransferChecked instruction data", async () => {
-    setupHappyPath();
-    const client = makeClient();
-    const session = await makeSession();
-    returnedSignInstructions = [signerInstruction(session.signer.address)];
-    const account = await attachAccount({
-      wallet: makeWallet(),
-      client,
-    });
+    const { account, session } = await setupTransferTokenTest();
 
-    await account.transferToken({
-      mint: MINT,
-      to: RECIPIENT,
-      amount: 1_000_000n,
-      decimals: 6,
-      signWith: session,
-      confirm: false,
-    });
+    await transferWithSession(account, session, { amount: 1_000_000n });
 
-    const [, transferIx] = lastForwardedInnerIxs;
-    // TransferChecked: discriminator (1 byte = 12), amount (u64 LE = 8 bytes),
-    // decimals (u8 = 1 byte) = 10 bytes total.
+    const [, transferIx] = forwardedInnerIxs();
     expect(transferIx.data?.length).toBe(10);
-    expect(transferIx.data?.[0]).toBe(12); // TRANSFER_CHECKED_DISCRIMINATOR
-    expect(transferIx.data?.[9]).toBe(6); // decimals
+    expect(transferIx.data?.[0]).toBe(12);
+    expect(transferIx.data?.[9]).toBe(6);
   });
 
   it("targets the destination ATA in the createAssociatedTokenIdempotent ix", async () => {
-    setupHappyPath();
-    const client = makeClient();
-    const session = await makeSession();
-    returnedSignInstructions = [signerInstruction(session.signer.address)];
-    const account = await attachAccount({
-      wallet: makeWallet(),
-      client,
-    });
+    const { account, session } = await setupTransferTokenTest();
 
-    await account.transferToken({
-      mint: MINT,
-      to: RECIPIENT,
-      amount: 1n,
-      decimals: 6,
-      signWith: session,
-      confirm: false,
-    });
+    await transferWithSession(account, session);
 
     const [expectedDestAta] = await findAssociatedTokenPda({
       mint: MINT,
@@ -365,9 +266,7 @@ describe("account.transferToken", () => {
       tokenProgram: TOKEN_PROGRAM_ADDRESS,
     });
 
-    const [createIx] = lastForwardedInnerIxs;
-    // CreateAssociatedTokenIdempotent layout:
-    //   [payer, ata, owner, mint, systemProgram, tokenProgram]
+    const [createIx] = forwardedInnerIxs();
     expect(createIx.accounts?.[0]?.address).toBe(TEST_FEE_PAYER);
     expect(createIx.accounts?.[0]?.role).toBe(AccountRole.WRITABLE_SIGNER);
     expect(createIx.accounts?.[1]?.address).toBe(expectedDestAta);
@@ -377,33 +276,19 @@ describe("account.transferToken", () => {
   });
 
   it("honors tokenProgram override (Token-2022) for ATA derivation and TransferChecked program", async () => {
-    setupHappyPath();
-    const client = makeClient();
-    const session = await makeSession();
-    returnedSignInstructions = [signerInstruction(session.signer.address)];
-    const account = await attachAccount({
-      wallet: makeWallet(),
-      client,
-    });
+    const { account, session } = await setupTransferTokenTest();
 
     const tokenProgram2022 = address(
       "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
     );
 
-    await account.transferToken({
-      mint: MINT,
-      to: RECIPIENT,
-      amount: 1n,
-      decimals: 6,
-      signWith: session,
-      confirm: false,
+    await transferWithSession(account, session, {
       tokenProgram: tokenProgram2022,
     });
 
-    const [, transferIx] = lastForwardedInnerIxs;
+    const [, transferIx] = forwardedInnerIxs();
     expect(transferIx.programAddress).toBe(tokenProgram2022);
 
-    // ATA derivation uses the supplied tokenProgram in the seeds.
     const [expectedSourceAta] = await findAssociatedTokenPda({
       mint: MINT,
       owner: account.depositAddress!,
@@ -440,14 +325,7 @@ describe("account.transferToken", () => {
       confirm: false,
     });
 
-    const [, roleId] = getSignInstructionsArgs as [
-      unknown,
-      number,
-      unknown[],
-      boolean,
-      unknown,
-    ];
-    expect(roleId).toBe(8); // direct passkey role
+    expect(lastRoleId()).toBe(8);
     expect(result.signature).toBe(TEST_SIGNATURE);
   });
 
@@ -481,14 +359,7 @@ describe("account.transferToken", () => {
       confirm: false,
     });
 
-    const [, roleId] = getSignInstructionsArgs as [
-      unknown,
-      number,
-      unknown[],
-      boolean,
-      unknown,
-    ];
-    expect(roleId).toBe(11);
+    expect(lastRoleId()).toBe(11);
     expect(result.signature).toBe(TEST_SIGNATURE);
   });
 });
