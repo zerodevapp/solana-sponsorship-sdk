@@ -15,11 +15,12 @@ export class SessionExpiredError extends Error {
 
 export class SessionBootstrapError extends Error {
   readonly name = "SessionBootstrapError";
-  readonly cause: unknown;
 
-  constructor(message: string, cause: unknown) {
+  constructor(
+    message: string,
+    readonly cause: unknown,
+  ) {
     super(message);
-    this.cause = cause;
   }
 }
 
@@ -49,56 +50,25 @@ export class AttachAccountMismatchError extends Error {
   }
 }
 
-/**
- * Thrown by `client.passkey.createAccount` when the wallet was successfully
- * broadcast but its confirmation either timed out or surfaced an on-chain
- * failure. Carries the wallet `signature` and intended `walletAddress` so
- * callers can recover (look up the on-chain wallet, retry confirmation, or
- * surface a clear error to the user).
- */
-export class WalletConfirmationError extends Error {
+export abstract class ConfirmationError extends Error {
+  constructor(
+    readonly walletAddress: Address,
+    readonly signature: string,
+    readonly kind: "failed" | "timeout",
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+export class WalletConfirmationError extends ConfirmationError {
   readonly name = "WalletConfirmationError";
-
-  constructor(
-    readonly walletAddress: Address,
-    readonly signature: string,
-    readonly kind: "failed" | "timeout",
-    message: string,
-  ) {
-    super(message);
-  }
 }
 
-/**
- * Thrown by `account.createSession` (and the `session_failed` branch of
- * `client.passkey.createAccountWithSession`, wrapped in
- * `SessionBootstrapError`) when the session-creation transaction was
- * successfully broadcast but its confirmation either timed out or surfaced
- * an on-chain failure. Carries the session `signature` so callers can
- * recover (look up the on-chain session, retry confirmation, etc.).
- *
- * Distinct from `SessionExpiredError`, which signals the session's slot
- * window has already passed.
- */
-export class SessionConfirmationError extends Error {
+export class SessionConfirmationError extends ConfirmationError {
   readonly name = "SessionConfirmationError";
-
-  constructor(
-    readonly walletAddress: Address,
-    readonly signature: string,
-    readonly kind: "failed" | "timeout",
-    message: string,
-  ) {
-    super(message);
-  }
 }
 
-/**
- * Thrown by `account.importSession` when the supplied blob is not a valid
- * exported session payload (malformed JSON, wrong shape, wrong version).
- * Distinct from `WrongAccountError`, which signals a structurally valid
- * blob bound to a different account.
- */
 export class MalformedSessionBlobError extends Error {
   readonly name = "MalformedSessionBlobError";
 
@@ -110,14 +80,6 @@ export class MalformedSessionBlobError extends Error {
   }
 }
 
-/**
- * Thrown by `account.importSession` when the supplied blob was structurally
- * valid and bound to this account's address, but was minted on a different
- * network (chainId mismatch). Distinct from `WrongAccountError` (different
- * wallet) and `MalformedSessionBlobError` (corrupt input): the blob itself
- * is healthy, but the on-chain session role lives on a chain the importing
- * client doesn't talk to. Consumers should discard the blob and re-mint.
- */
 export class WrongNetworkError extends Error {
   readonly name = "WrongNetworkError";
 
@@ -131,15 +93,6 @@ export class WrongNetworkError extends Error {
   }
 }
 
-/**
- * Thrown by `account.exportSession` when the session signer can't be
- * serialized — either the underlying `CryptoKey` was created without
- * `extractable: true`, or the JWK export from the host's Web Crypto
- * implementation didn't produce the expected `d` field (some older
- * browser/runtime combinations don't expose Ed25519 JWK export). Distinct
- * from `MalformedSessionBlobError` because there is no blob yet — the
- * problem is producer-side.
- */
 export class UnexportableSessionError extends Error {
   readonly name = "UnexportableSessionError";
 
@@ -151,12 +104,6 @@ export class UnexportableSessionError extends Error {
   }
 }
 
-/**
- * Thrown by `client.passkey` cache layer when a re-used `credentialId`
- * arrives with a different `rpId` or `publicKeyBytes` than the cached
- * entry. Signals a programming bug or session-state corruption — should
- * not be silently swallowed.
- */
 export class CredentialMismatchError extends Error {
   readonly name = "CredentialMismatchError";
 

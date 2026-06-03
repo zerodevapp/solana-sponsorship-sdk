@@ -23,17 +23,10 @@ export type ExportedSession = {
   v: typeof VERSION;
   /** base64url-encoded 32-byte Ed25519 seed. */
   secret: string;
-  /** expiresAtSlot serialized as a decimal string (JSON has no BigInt). */
+  /** Decimal string because JSON has no BigInt. */
   expiresAtSlot: string;
   walletAddress: string;
-  /**
-   * Numeric ChainId of the network the session was minted on. Pinned in
-   * the blob so a session exported on devnet can't silently import on
-   * mainnet (or vice versa) — even when the deterministic swig PDA
-   * collides, the on-chain session role doesn't exist on the wrong chain.
-   * Mismatch surfaces as `WrongNetworkError` at import time instead of an
-   * opaque on-chain failure at first `account.send`.
-   */
+  /** Network the session was minted on. */
   chainId: number;
 };
 
@@ -94,8 +87,6 @@ export async function importSession(
   try {
     expiresAtSlot = BigInt(parsed.expiresAtSlot);
   } catch (e) {
-    // `BigInt('')`, `BigInt('abc')`, `BigInt('1.5')` etc. throw raw
-    // `SyntaxError`. Wrap so the caller sees the documented error type.
     throw new MalformedSessionBlobError(
       `expiresAtSlot is not a valid bigint literal (got ${JSON.stringify(parsed.expiresAtSlot)})`,
       e,
@@ -105,11 +96,7 @@ export async function importSession(
   if (currentSlot >= expiresAtSlot) {
     throw new SessionExpiredError(currentSlot, expiresAtSlot);
   }
-  // Defense in depth: a real session minted by the SDK can never sit more
-  // than `MAX_SESSION_SLOTS` in the future of `currentSlot` (the swig
-  // program enforces this on createSession). A blob claiming a longer
-  // window was either forged or corrupted — fail fast at import instead of
-  // surfacing an opaque on-chain rejection at first `account.send`.
+  // Fail fast on forged or corrupted blobs.
   if (expiresAtSlot - currentSlot > MAX_SESSION_SLOTS) {
     throw new MalformedSessionBlobError(
       `expiresAtSlot (${expiresAtSlot}) is more than MAX_SESSION_SLOTS (${MAX_SESSION_SLOTS}) past currentSlot (${currentSlot}) — blob is forged or corrupted`,
@@ -120,8 +107,6 @@ export async function importSession(
   try {
     seed = base64UrlToBytes(parsed.secret);
   } catch (e) {
-    // `atob` throws `DOMException: InvalidCharacterError` on non-base64
-    // input. Wrap so the caller sees the documented error type.
     throw new MalformedSessionBlobError(
       "secret is not a valid base64url string",
       e,
