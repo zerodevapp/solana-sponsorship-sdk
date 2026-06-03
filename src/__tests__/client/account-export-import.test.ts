@@ -91,10 +91,12 @@ describe("account.exportSession", () => {
     const blob = await account.exportSession(session);
 
     const parsed = JSON.parse(blob);
-    expect(parsed.v).toBe(1);
+    expect(parsed.v).toBe(2);
     expect(parsed.walletAddress).toBe(account.address);
     expect(typeof parsed.secret).toBe("string");
     expect(parsed.expiresAtSlot).toBe("5000");
+    // chainId is now bound into the blob (devnet by default in this test).
+    expect(typeof parsed.chainId).toBe("number");
   });
 });
 

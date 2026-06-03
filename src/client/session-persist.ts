@@ -5,14 +5,19 @@ import {
   type SolanaRpcApi,
 } from "@solana/kit";
 
+import { MAX_SESSION_SLOTS } from "../passkey/constants.js";
 import {
   MalformedSessionBlobError,
   SessionExpiredError,
+  UnexportableSessionError,
   WrongAccountError,
+  WrongNetworkError,
 } from "../passkey/errors.js";
 import type { SessionKey } from "../passkey/types.js";
 
-const VERSION = 1 as const;
+import type { ChainId } from "./chain.js";
+
+const VERSION = 2 as const;
 
 export type ExportedSession = {
   v: typeof VERSION;
@@ -21,27 +26,48 @@ export type ExportedSession = {
   /** expiresAtSlot serialized as a decimal string (JSON has no BigInt). */
   expiresAtSlot: string;
   walletAddress: string;
+  /**
+   * Numeric ChainId of the network the session was minted on. Pinned in
+   * the blob so a session exported on devnet can't silently import on
+   * mainnet (or vice versa) — even when the deterministic swig PDA
+   * collides, the on-chain session role doesn't exist on the wrong chain.
+   * Mismatch surfaces as `WrongNetworkError` at import time instead of an
+   * opaque on-chain failure at first `account.send`.
+   */
+  chainId: number;
 };
 
 export async function exportSession(
   session: SessionKey,
   walletAddress: Address,
+  chainId: ChainId,
 ): Promise<string> {
   const privateKey = session.signer.keyPair.privateKey;
   if (privateKey.extractable === false) {
-    throw new Error(
-      "exportSession: session signer is non-extractable. Pass `extractable: true` when creating the session keypair.",
+    throw new UnexportableSessionError(
+      "session signer is non-extractable. Pass `extractable: true` when creating the session keypair.",
     );
   }
-  const jwk = await crypto.subtle.exportKey("jwk", privateKey);
+  let jwk: JsonWebKey;
+  try {
+    jwk = await crypto.subtle.exportKey("jwk", privateKey);
+  } catch (e) {
+    throw new UnexportableSessionError(
+      "Web Crypto subtle.exportKey('jwk') threw — runtime may not support extractable Ed25519",
+      e,
+    );
+  }
   if (!jwk.d) {
-    throw new Error("exportSession: exported JWK has no `d` field");
+    throw new UnexportableSessionError(
+      "exported JWK has no `d` field — runtime did not emit the private-seed material",
+    );
   }
   const payload: ExportedSession = {
     v: VERSION,
     secret: jwk.d,
     expiresAtSlot: session.expiresAtSlot.toString(),
     walletAddress,
+    chainId,
   };
   return JSON.stringify(payload);
 }
@@ -49,6 +75,7 @@ export async function exportSession(
 export type ImportSessionOptions = {
   walletAddress: Address;
   solanaRpc: Rpc<SolanaRpcApi>;
+  chainId: ChainId;
 };
 
 export async function importSession(
@@ -58,6 +85,9 @@ export async function importSession(
   const parsed = parseSessionBlob(serialized);
   if (parsed.walletAddress !== options.walletAddress) {
     throw new WrongAccountError(parsed.walletAddress, options.walletAddress);
+  }
+  if (parsed.chainId !== options.chainId) {
+    throw new WrongNetworkError(parsed.chainId, options.chainId);
   }
 
   let expiresAtSlot: bigint;
@@ -74,6 +104,16 @@ export async function importSession(
   const currentSlot = BigInt(await options.solanaRpc.getSlot().send());
   if (currentSlot >= expiresAtSlot) {
     throw new SessionExpiredError(currentSlot, expiresAtSlot);
+  }
+  // Defense in depth: a real session minted by the SDK can never sit more
+  // than `MAX_SESSION_SLOTS` in the future of `currentSlot` (the swig
+  // program enforces this on createSession). A blob claiming a longer
+  // window was either forged or corrupted — fail fast at import instead of
+  // surfacing an opaque on-chain rejection at first `account.send`.
+  if (expiresAtSlot - currentSlot > MAX_SESSION_SLOTS) {
+    throw new MalformedSessionBlobError(
+      `expiresAtSlot (${expiresAtSlot}) is more than MAX_SESSION_SLOTS (${MAX_SESSION_SLOTS}) past currentSlot (${currentSlot}) — blob is forged or corrupted`,
+    );
   }
 
   let seed: Uint8Array;
@@ -125,6 +165,14 @@ function parseSessionBlob(serialized: string): ExportedSession {
   }
   if (typeof candidate.walletAddress !== "string") {
     throw new MalformedSessionBlobError("`walletAddress` must be a string");
+  }
+  if (
+    typeof candidate.chainId !== "number" ||
+    !Number.isFinite(candidate.chainId)
+  ) {
+    throw new MalformedSessionBlobError(
+      "`chainId` must be a finite number",
+    );
   }
   return candidate as unknown as ExportedSession;
 }

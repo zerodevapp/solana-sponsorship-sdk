@@ -12,9 +12,11 @@ export {
   SessionExpiredError,
   SessionConfirmationError,
   WrongAccountError,
+  WrongNetworkError,
   AttachAccountMismatchError,
   WalletConfirmationError,
   MalformedSessionBlobError,
+  UnexportableSessionError,
   CredentialMismatchError,
 } from "./errors.js";
 export { coseToCompressedP256 } from "./cose.js";

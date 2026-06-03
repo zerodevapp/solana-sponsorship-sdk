@@ -330,12 +330,13 @@ function buildPasskeyAccount(params: BuildPasskeyAccountParams): PasskeyAccount 
       });
     },
     exportSession(session) {
-      return exportSessionImpl(session, walletAddress);
+      return exportSessionImpl(session, walletAddress, client.chainId);
     },
     importSession(blob) {
       return importSessionImpl(blob, {
         walletAddress,
         solanaRpc: client.solanaRpc,
+        chainId: client.chainId,
       });
     },
   };
