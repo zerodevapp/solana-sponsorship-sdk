@@ -5,7 +5,6 @@ import {
   type Address,
   generateKeyPairSigner,
   type IInstruction,
-  type KeyPairSigner,
 } from "@solana/kit";
 
 // =========================================================================

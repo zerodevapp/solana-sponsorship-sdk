@@ -1,6 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, mock } from "bun:test";
 import {
-  type Address,
   address,
   createKeyPairSignerFromPrivateKeyBytes,
   generateKeyPairSigner,
