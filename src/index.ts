@@ -31,6 +31,7 @@ export {
     type ExportedSession,
     type ImportSessionOptions,
     type PasskeyAccount,
+    type Credential,
 } from './client/index.js'
 
 export * as passkey from './passkey/index.js'

@@ -24,7 +24,11 @@ mock.module("@swig-wallet/kit", swigMock.factory);
 
 import { createZeroDevSponsorClient } from "../../client";
 import type { PasskeyAccount } from "../../client/account";
-import type { CreateAccountWithSessionResult } from "../../client/passkey-namespace";
+import type {
+  CreateAccountWithSessionResult,
+  Credential,
+} from "../../client/passkey-namespace";
+import type { PasskeySigner } from "../../passkey/types";
 import {
   AttachAccountMismatchError,
   CredentialMismatchError,
@@ -46,10 +50,26 @@ function setupHappyPath(opts: Partial<HarnessKnobs> = {}) {
   return harness;
 }
 
+/**
+ * Unit-test signer factory: swig is mocked so `sign` is never invoked; this
+ * satisfies the multi-authority signer requirement outside a browser.
+ */
+function stubPasskeySigner(credential: Credential): PasskeySigner {
+  return {
+    credentialId: credential.credentialId,
+    publicKeyBytes: credential.publicKeyBytes,
+    rpId: credential.rpId,
+    sign: async () => {
+      throw new Error("stub passkey signer must not sign in unit tests");
+    },
+  };
+}
+
 function makeClient() {
   return createZeroDevSponsorClient({
     projectId: "abc",
     network: "devnet",
+    createPasskeySigner: stubPasskeySigner,
   });
 }
 
@@ -203,6 +223,61 @@ describe("client.passkey.createAccount", () => {
         authorities: [],
       }),
     ).rejects.toThrow(/at least one authority/);
+  });
+
+  it("rejects multi-authority creation without createPasskeySigner outside a browser (no sponsored tx)", async () => {
+    const h = setupHappyPath();
+    // The guard fires on `navigator.credentials` being absent — pin that
+    // precondition locally so the test owns the global it asserts against
+    // (instead of depending on every other file's navigator hygiene).
+    const savedNav = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      value: {},
+    });
+    try {
+      const client = createZeroDevSponsorClient({
+        projectId: "abc",
+        network: "devnet",
+      });
+      await expect(
+        client.passkey.createAccount({ credential: makeCredential() }),
+      ).rejects.toThrow(/createPasskeySigner/);
+      expect(h.countCalls("zd_sponsorSolanaTransaction")).toBe(0);
+    } finally {
+      if (savedNav) Object.defineProperty(globalThis, "navigator", savedNav);
+      else delete (globalThis as { navigator?: unknown }).navigator;
+    }
+  });
+
+  it("allows single-authority creation without createPasskeySigner (signer-free path)", async () => {
+    setupHappyPath();
+    const client = createZeroDevSponsorClient({
+      projectId: "abc",
+      network: "devnet",
+    });
+    const { account } = await client.passkey.createAccount({
+      credential: makeCredential({ credentialId: new Uint8Array([3]) }),
+      authorities: ["session"],
+    });
+    expect(account.address).toBeDefined();
+    expect(swigMock.counters.addAuthorityCalls).toBe(0);
+  });
+
+  it("rejects a mis-wired createPasskeySigner (wrong publicKeyBytes) BEFORE broadcast", async () => {
+    const h = setupHappyPath();
+    const client = createZeroDevSponsorClient({
+      projectId: "abc",
+      network: "devnet",
+      createPasskeySigner: (c) => ({
+        ...stubPasskeySigner(c),
+        publicKeyBytes: testPasskeyKeypair(99).publicKey,
+      }),
+    });
+    await expect(
+      client.passkey.createAccount({ credential: makeCredential() }),
+    ).rejects.toBeInstanceOf(CredentialMismatchError);
+    expect(h.countCalls("zd_sponsorSolanaTransaction")).toBe(0);
   });
 
   it("rejects non-32-byte walletId at the public boundary (no sponsored tx broadcast)", async () => {
@@ -449,6 +524,34 @@ describe("client.passkey.createAccountWithSession", () => {
     expect(failed.sessionError).toBeInstanceOf(SessionBootstrapError);
     expect(failed.sessionError.message).toMatch(/confirmation/i);
     expectNoSessionAttempt();
+  });
+
+  it("falls back to a lazy account (signer cache primed) when timeout recovery cannot attach eagerly", async () => {
+    setupHappyPath({ statusQueue: [null] });
+    // Eager attach must fail — the PDA is "not visible yet" (no roles found).
+    setRolesForAttach([]);
+    const client = makeClient();
+    const fetchSwigBefore = swigMock.counters.fetchSwigCalls;
+    const result = await client.passkey.createAccountWithSession({
+      credential: makeCredential(),
+      sessionDurationSlots: 1_000n,
+      walletConfirmation: { intervalMs: 0, maxAttempts: 1 },
+    });
+
+    const failed = expectSessionFailedResult(result);
+    expect(failed.sessionError.message).toMatch(/confirmation/i);
+    // Eager attach was attempted-and-failed before the lazy fallback.
+    expect(swigMock.counters.fetchSwigCalls - fetchSwigBefore).toBe(1);
+    // Lazy account: the PDA read is deferred, not eagerly attached.
+    expect(failed.account.depositAddress).toBeUndefined();
+    expectNoSessionAttempt();
+
+    // The fallback primed the signer cache: once the wallet lands, the
+    // caller can retry createSession without an explicit passkeySigner.
+    // confirm: false — the harness statusQueue is pinned to the timeout.
+    setRolesForAttach([{ id: 0, isSessionBased: () => true }]);
+    await failed.account.createSession({ durationSlots: 1_000n, confirm: false });
+    expect(swigMock.counters.getCreateSessionInstructionsCalls).toBe(1);
   });
 
   it("returns kind: 'wallet_failed' on wallet confirmation failure (PDA does not exist — preserve walletError, no account)", async () => {

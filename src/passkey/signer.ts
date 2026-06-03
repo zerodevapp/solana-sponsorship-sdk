@@ -1,5 +1,13 @@
 import type { PasskeySigner, WebAuthnAssertion } from "./types.js";
 
+/**
+ * Whether `createBrowserPasskeySigner` can produce a signature in this
+ * environment — owned here, beside the only code that touches WebAuthn.
+ */
+export const browserPasskeySignerAvailable = (): boolean =>
+  typeof navigator !== "undefined" &&
+  typeof navigator.credentials !== "undefined";
+
 export function createBrowserPasskeySigner(params: {
   credentialId: Uint8Array;
   publicKeyBytes: Uint8Array;
