@@ -11,6 +11,7 @@ import {
 
 import { buildSponsoredTransactionMessage } from "../transaction-message.js";
 import { MAX_SESSION_SLOTS } from "./constants.js";
+import type { UpstreamSigningFn } from "./types.js";
 
 export type AuthorityKind = "session" | "direct";
 
@@ -20,6 +21,15 @@ export type BuildCreateMultiAuthoritySwigTxParams = {
   passkeyPublicKeyBytes: Uint8Array;
   authorities: AuthorityKind[];
   walletId: Uint8Array;
+  /**
+   * Required when `authorities.length > 1`: the root passkey authorizes each
+   * added authority via a Secp256r1 signature over the current slot, built
+   * eagerly by swig. Bundled so the pair is both-or-neither.
+   */
+  rootSignature?: {
+    signingFn: UpstreamSigningFn;
+    currentSlot: bigint;
+  };
 };
 
 export type BuildCreateMultiAuthoritySwigTxResult = {
@@ -43,18 +53,34 @@ export async function buildCreateMultiAuthoritySwigTx(
     );
   }
   if (new Set(params.authorities).size !== params.authorities.length) {
-    // Two identical authority kinds (e.g. ['session','session']) would
-    // produce a swig with two roles of the same kind — `requireSession
-    // PasskeyRoleId` then refuses on `roles.length > 1` and the wallet
-    // is permanently bricked. Fail at build time instead.
+    // Duplicate kinds create two roles of one kind; require*PasskeyRoleId then
+    // refuses (roles.length > 1) and bricks the wallet. Fail at build time.
     throw new Error(
       "buildCreateMultiAuthoritySwigTx: authorities must not contain duplicates",
+    );
+  }
+  if (params.authorities.length > 1 && params.rootSignature === undefined) {
+    // Pre-empt swig's opaque "instruction data options not provided" error.
+    throw new Error(
+      "buildCreateMultiAuthoritySwigTx: signingFn and currentSlot are required when authorities.length > 1 — the root passkey must authorize each added authority with a Secp256r1 signature",
     );
   }
 
   const walletAddress = await findSwigPda(params.walletId);
   const actions = Actions.set().all().get();
-  const [first, ...rest] = params.authorities;
+
+  // Canonicalize root selection so the public `authorities` set is
+  // order-insensitive: swig's add_authority authenticates a session-based
+  // root only via an ACTIVE session (none exists at creation → error 3014),
+  // so the root (first) authority must be a non-session 'direct' one. Order
+  // the caller's set here rather than making them encode that builder rule.
+  const ordered =
+    params.authorities.length > 1
+      ? [...params.authorities].sort(
+          (a, b) => (a === "session" ? 1 : 0) - (b === "session" ? 1 : 0),
+        )
+      : params.authorities;
+  const [first, ...rest] = ordered;
 
   const builder = AddMultipleAuthoritiesInstructionBuilder.withCreateSwigInstruction({
     payer: params.sponsor,
@@ -62,7 +88,7 @@ export async function buildCreateMultiAuthoritySwigTx(
     id: params.walletId,
     actions,
     authorityInfo: authorityInfoFor(first, params.passkeyPublicKeyBytes),
-    options: {},
+    options: params.rootSignature ?? {},
   });
   for (const kind of rest) {
     builder.addAuthority(

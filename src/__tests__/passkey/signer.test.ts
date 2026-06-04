@@ -1,5 +1,20 @@
-import { describe, it, expect, beforeEach, mock } from "bun:test";
+import { describe, it, expect, afterAll, beforeEach, mock } from "bun:test";
 import { createBrowserPasskeySigner, derToRawLowS } from "../../passkey/signer";
+
+// setCredentialGetter replaces globalThis.navigator; bun runs every test file
+// in one process, so restore the original or the mock leaks into other files
+// (e.g. tests of the no-WebAuthn guard, which need navigator.credentials absent).
+const savedNavigatorDescriptor = Object.getOwnPropertyDescriptor(
+  globalThis,
+  "navigator",
+);
+afterAll(() => {
+  if (savedNavigatorDescriptor) {
+    Object.defineProperty(globalThis, "navigator", savedNavigatorDescriptor);
+  } else {
+    delete (globalThis as { navigator?: unknown }).navigator;
+  }
+});
 
 describe("createBrowserPasskeySigner", () => {
   let credentialsGet: ReturnType<typeof mock>;

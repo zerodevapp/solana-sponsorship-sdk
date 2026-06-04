@@ -26,6 +26,7 @@ import {
 } from "./chain.js";
 import {
   createPasskeyNamespace,
+  type Credential,
   type PasskeyNamespace,
 } from "./passkey-namespace.js";
 import {
@@ -50,6 +51,16 @@ export type ZeroDevSponsorClientConfig = {
    */
   sponsorshipRpcUrl?: string | ((projectId: string, chainId: ChainId) => string);
   cache?: ZeroDevSponsorClientCacheConfig;
+  /**
+   * Passkey signer factory. Defaults to the browser WebAuthn signer
+   * (`createBrowserPasskeySigner`). Override to supply signers outside a
+   * browser — tests, server-side — e.g. a software signer. The returned
+   * signer must match the credential's `publicKeyBytes`/`rpId` (mismatches
+   * throw `CredentialMismatchError` before any sponsored broadcast).
+   * Invoked at most once per createAccount; the result is cached per
+   * credential and reused (later calls with a cold cache invoke it again).
+   */
+  createPasskeySigner?: (credential: Credential) => PasskeySigner;
 } & (
   | { network: Network; chainId?: never }
   | { network?: never; chainId: ChainId }
@@ -152,6 +163,7 @@ export function createZeroDevSponsorClient(
   (client as { passkey: PasskeyNamespace }).passkey = createPasskeyNamespace(
     client,
     signerCache,
+    config.createPasskeySigner,
   );
   return client;
 }
@@ -180,3 +192,4 @@ export type {
   AccountSendResult,
   SignWith,
 } from "./account.js";
+export type { Credential } from "./passkey-namespace.js";

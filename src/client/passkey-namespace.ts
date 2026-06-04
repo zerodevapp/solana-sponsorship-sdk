@@ -1,4 +1,9 @@
-import { type Address, compileTransaction } from "@solana/kit";
+import {
+  type Address,
+  compileTransaction,
+  isSolanaError,
+  SOLANA_ERROR__ACCOUNTS__ACCOUNT_NOT_FOUND,
+} from "@solana/kit";
 import { fetchSwig } from "@swig-wallet/kit";
 
 import { resolveSignatureConfirmationOptions } from "../passkey/confirmation.js";
@@ -13,11 +18,16 @@ import {
   buildCreateMultiAuthoritySwigTx,
   type AuthorityKind,
 } from "../passkey/multi-authority.js";
-import { createBrowserPasskeySigner } from "../passkey/signer.js";
+import {
+  browserPasskeySignerAvailable,
+  createBrowserPasskeySigner,
+} from "../passkey/signer.js";
+import { passkeySignerToSigningFn } from "../passkey/signing-fn.js";
 import type {
   PasskeySigner,
   SessionKey,
   SignatureConfirmationOptions,
+  UpstreamSigningFn,
 } from "../passkey/types.js";
 import { sponsorTransaction } from "../sponsorship.js";
 
@@ -34,6 +44,21 @@ export type Credential = {
   publicKeyBytes: Uint8Array;
   rpId: string;
 };
+
+/**
+ * The two signals that a just-broadcast wallet-create simply has not landed
+ * yet — as opposed to a genuine failure: the swig PDA does not exist (Solana
+ * account-not-found), or it exists but no role matches the credential yet
+ * (`AttachAccountMismatchError`). Anything else (RPC transport failure,
+ * credential mismatch, decode error) is a real error and must not be masked
+ * as a usable account.
+ */
+function isWalletNotYetVisible(error: unknown): boolean {
+  return (
+    error instanceof AttachAccountMismatchError ||
+    isSolanaError(error, SOLANA_ERROR__ACCOUNTS__ACCOUNT_NOT_FOUND)
+  );
+}
 
 export type CreateAccountParams = {
   credential: Credential;
@@ -115,37 +140,115 @@ export interface PasskeyNamespace {
 export function createPasskeyNamespace(
   client: ZeroDevSponsorClient,
   signerCache: Map<string, PasskeySigner>,
+  createPasskeySigner?: (credential: Credential) => PasskeySigner,
 ): PasskeyNamespace {
+  const buildSigner = createPasskeySigner ?? createBrowserPasskeySigner;
+
   const signerLookup = (credentialId: Uint8Array): PasskeySigner | undefined =>
     signerCache.get(hexCredentialId(credentialId));
 
-  /** Check cached credential consistency without mutating the cache. */
-  function validateSignerCache(credential: Credential): void {
+  /** Throw `CredentialMismatchError` unless the signer matches the credential. */
+  function assertSignerMatchesCredential(
+    signer: PasskeySigner,
+    credential: Credential,
+  ): void {
     const key = hexCredentialId(credential.credentialId);
-    const existing = signerCache.get(key);
-    if (!existing) return;
-    if (existing.rpId !== credential.rpId) {
+    if (!bytesEqual(signer.credentialId, credential.credentialId)) {
+      throw new CredentialMismatchError(key, "credentialId");
+    }
+    if (signer.rpId !== credential.rpId) {
       throw new CredentialMismatchError(key, "rpId");
     }
-    if (!bytesEqual(existing.publicKeyBytes, credential.publicKeyBytes)) {
+    if (!bytesEqual(signer.publicKeyBytes, credential.publicKeyBytes)) {
       throw new CredentialMismatchError(key, "publicKeyBytes");
     }
   }
 
-  /** Return the cached signer or create and cache one after validation. */
-  function cacheSigner(credential: Credential): PasskeySigner {
-    validateSignerCache(credential);
-    const key = hexCredentialId(credential.credentialId);
-    const existing = signerCache.get(key);
+  /**
+   * Read the cached signer for this credential, verifying it matches — the
+   * single validated read path, so a cache hit can never silently hand back
+   * a signer for a different rpId/publicKey. Does not mutate the cache.
+   */
+  function getValidatedCachedSigner(
+    credential: Credential,
+  ): PasskeySigner | undefined {
+    const existing = signerCache.get(hexCredentialId(credential.credentialId));
+    if (existing) assertSignerMatchesCredential(existing, credential);
+    return existing;
+  }
+
+  /**
+   * Build a signer via the configured factory and verify it matches the
+   * credential — catches a mis-wired `createPasskeySigner` (wrong signer for
+   * this credential) before any sponsored broadcast. Does NOT touch the cache.
+   */
+  function buildAndValidateSigner(credential: Credential): PasskeySigner {
+    const signer = buildSigner(credential);
+    assertSignerMatchesCredential(signer, credential);
+    return signer;
+  }
+
+  /**
+   * Resolve the signer that authorizes added (non-root) authorities at wallet
+   * creation; `undefined` for single-authority creation, which is signer-free.
+   * Reuses a cached signer when present; otherwise builds a TRANSIENT one —
+   * the cache itself commits only after attach succeeds, in `createAccount`.
+   */
+  function resolveMultiAuthoritySigner(
+    authorities: AuthorityKind[],
+    credential: Credential,
+  ): PasskeySigner | undefined {
+    if (authorities.length <= 1) return undefined;
+    if (!createPasskeySigner && !browserPasskeySignerAvailable()) {
+      // The default browser signer cannot sign here; fail with an actionable
+      // error instead of the opaque sign-time throw from inside the builder.
+      throw new Error(
+        "client.passkey.createAccount: creating a wallet with multiple authorities requires a passkey signature, and WebAuthn is unavailable here — pass `createPasskeySigner` in the client config (e.g. a software signer) when running outside a browser",
+      );
+    }
+    return (
+      getValidatedCachedSigner(credential) ?? buildAndValidateSigner(credential)
+    );
+  }
+
+  /**
+   * Fetch the current slot and bundle it with the signing fn — the
+   * `rootSignature` that authorizes added authorities at build time.
+   * Undefined when creation is single-authority (no signer).
+   */
+  async function resolveRootSignature(
+    signer: PasskeySigner | undefined,
+  ): Promise<
+    { signingFn: UpstreamSigningFn; currentSlot: bigint } | undefined
+  > {
+    if (!signer) return undefined;
+    const currentSlot = await client.solanaRpc.getSlot().send();
+    return { signingFn: passkeySignerToSigningFn(signer), currentSlot };
+  }
+
+  /**
+   * Return the cached signer or commit one — `prebuilt` (already validated;
+   * the instance that signed at build time) when supplied, otherwise built
+   * via the factory. Together with `resolveMultiAuthoritySigner` this keeps
+   * the factory to at most one invocation per createAccount.
+   */
+  function cacheSigner(
+    credential: Credential,
+    prebuilt?: PasskeySigner,
+  ): PasskeySigner {
+    const existing = getValidatedCachedSigner(credential);
     if (existing) return existing;
-    const signer = createBrowserPasskeySigner(credential);
-    signerCache.set(key, signer);
+    const signer = prebuilt ?? buildAndValidateSigner(credential);
+    signerCache.set(hexCredentialId(credential.credentialId), signer);
     return signer;
   }
 
   async function createAccount(
     params: CreateAccountParams,
   ): Promise<CreateAccountResult> {
+    // Both authorities by default. Order is irrelevant to the caller — the
+    // builder canonicalizes root selection (a session-based authority cannot
+    // be the swig root at creation).
     const authorities = params.authorities ?? ["session", "direct"];
     const walletId =
       params.walletId ?? crypto.getRandomValues(new Uint8Array(32));
@@ -157,7 +260,7 @@ export function createPasskeyNamespace(
     }
 
     // Fail credential mismatches before broadcasting; cache only after attach.
-    validateSignerCache(params.credential);
+    getValidatedCachedSigner(params.credential);
 
     // Validate confirmation options before broadcasting.
     const confirmSettings =
@@ -165,9 +268,14 @@ export function createPasskeyNamespace(
         ? null
         : resolveSignatureConfirmationOptions(params.confirm);
 
-    const [sponsor, latestBlockhash] = await Promise.all([
+    // Every authority after the first is added via swig's add-authority
+    // instruction, which the root passkey must sign at build time.
+    const signer = resolveMultiAuthoritySigner(authorities, params.credential);
+
+    const [sponsor, latestBlockhash, rootSignature] = await Promise.all([
       client.getFeePayer(),
       client.solanaRpc.getLatestBlockhash({ commitment: "finalized" }).send(),
+      resolveRootSignature(signer),
     ]);
 
     const { message, walletAddress } = await buildCreateMultiAuthoritySwigTx({
@@ -176,6 +284,7 @@ export function createPasskeyNamespace(
       passkeyPublicKeyBytes: params.credential.publicKeyBytes,
       authorities,
       walletId,
+      rootSignature,
     });
 
     const transaction = compileTransaction(message);
@@ -208,8 +317,9 @@ export function createPasskeyNamespace(
         ? attachAccountLazy({ wallet, client, signerLookup })
         : await attachAccount({ wallet, client, signerLookup });
 
-    // Cache only after account construction succeeds.
-    cacheSigner(params.credential);
+    // Cache only after account construction succeeds — committing the exact
+    // instance that signed the multi-authority create, when there is one.
+    cacheSigner(params.credential, signer);
 
     return { account, signature };
   }
@@ -218,7 +328,7 @@ export function createPasskeyNamespace(
     params: AttachAccountByAddressParams,
   ): Promise<PasskeyAccount> {
     // Fail credential mismatches before RPC; cache only after role validation.
-    validateSignerCache(params.credential);
+    getValidatedCachedSigner(params.credential);
     const swig = await fetchSwig(client.solanaRpc, params.walletAddress);
     const roles = swig.findRolesByAuthorityAddress(
       params.credential.publicKeyBytes,
@@ -242,6 +352,44 @@ export function createPasskeyNamespace(
       signerLookup,
       swig,
     });
+  }
+
+  /**
+   * Recovery policy for a wallet-create confirmation timeout: the tx was
+   * broadcast, so try an eager attach first; when the PDA is not visible yet,
+   * fall back to a lazy attach so the wallet stays usable and the caller can
+   * retry `account.createSession()` once it lands.
+   */
+  async function recoverFromWalletConfirmationTimeout(
+    e: WalletConfirmationError,
+    credential: Credential,
+  ): Promise<PasskeyAccount> {
+    try {
+      // Eager: the create tx may already be visible; attach validates the role.
+      return await attachAccountByAddress({
+        walletAddress: e.walletAddress,
+        credential,
+      });
+    } catch (attachError) {
+      // Only "not landed yet" is recoverable; a genuine failure (RPC down,
+      // credential mismatch, decode error) propagates instead of being masked
+      // as a usable account.
+      if (!isWalletNotYetVisible(attachError)) throw attachError;
+      // Broadcast but not visible yet. Attach lazily so the PDA read defers
+      // to first use; no on-chain role check is lost because this credential
+      // is the one the wallet was just created with in this call.
+      const account = attachAccountLazy({
+        wallet: {
+          address: e.walletAddress,
+          credentialId: credential.credentialId,
+          publicKeyBytes: credential.publicKeyBytes,
+        },
+        client,
+        signerLookup,
+      });
+      cacheSigner(credential); // primed only after the (lazy) attach, per invariant
+      return account;
+    }
   }
 
   async function createAccountWithSession(
@@ -297,24 +445,13 @@ export function createPasskeyNamespace(
             walletError: e,
           };
         }
-        let attached: PasskeyAccount | undefined;
-        try {
-          attached = await attachAccountByAddress({
-            walletAddress: e.walletAddress,
-            credential: params.credential,
-          });
-        } catch {
-          attached = undefined;
-        }
-        if (!attached) {
-          throw new SessionBootstrapError(
-            `session bootstrap failed: wallet creation confirmation did not complete: ${e.message}`,
-            e,
-          );
-        }
+        const account = await recoverFromWalletConfirmationTimeout(
+          e,
+          params.credential,
+        );
         return {
           kind: "session_failed",
-          account: attached,
+          account,
           walletSignature: e.signature,
           sessionError: new SessionBootstrapError(
             `session bootstrap failed: wallet creation confirmation did not complete: ${e.message}`,

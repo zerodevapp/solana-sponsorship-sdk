@@ -168,6 +168,8 @@ export type SwigKitMockKnobs = {
   onWithCreateSwigInstruction?: (args: unknown) => void;
   onGetCreateSessionInstructions?: (args: unknown[]) => void;
   depositAddress?: Address;
+  /** When set, `fetchSwig` rejects with this value (simulates RPC / not-found). */
+  fetchSwigError?: unknown;
 };
 
 export type SwigKitMockCounters = Readonly<{
@@ -244,6 +246,9 @@ export function buildSwigKitMockFactory(
       },
       fetchSwig: async () => {
         state.counters.fetchSwigCalls++;
+        if (state.knobs.fetchSwigError !== undefined) {
+          throw state.knobs.fetchSwigError;
+        }
         return {
           findRolesByAuthorityAddress: (publicKeyBytes: Uint8Array) => {
             state.counters.findRolesByAuthorityAddressCalls++;
