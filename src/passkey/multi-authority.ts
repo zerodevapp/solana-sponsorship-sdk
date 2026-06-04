@@ -86,9 +86,6 @@ export async function buildCreateMultiAuthoritySwigTx(
   const actions = Actions.set().all().get();
   const [first, ...rest] = params.authorities;
 
-  // signingFn/currentSlot are stored on the builder and reused by every
-  // subsequent eager `addAuthority` build; odometer is managed per-authority
-  // by swig itself, so pass nothing else here.
   const builder = AddMultipleAuthoritiesInstructionBuilder.withCreateSwigInstruction({
     payer: params.sponsor,
     swigAddress: walletAddress,
