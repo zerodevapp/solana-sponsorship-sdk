@@ -25,7 +25,7 @@ async function main() {
   const to = await generateKeyPairSigner();
 
   // Standard `@solana-program/system` instruction — anything `IInstruction`
-  // works here. 
+  // works here.
   const transferIx = getTransferSolInstruction({
     source: from,
     destination: to.address,
@@ -52,7 +52,7 @@ result through the sponsor:
 
 ```typescript
 import { createZeroDevSponsorClient } from "@zerodev/solana-sponsorship-sdk";
-import { useSignTransaction } from "@privy-io/react-auth/solana";
+import { useStandardSignTransaction } from "@privy-io/react-auth/solana";
 
 const client = createZeroDevSponsorClient({
   projectId: PROJECT_ID,
@@ -60,13 +60,15 @@ const client = createZeroDevSponsorClient({
 });
 
 // Inside your React component:
-const { signTransaction } = useSignTransaction();
+const { signTransaction } = useStandardSignTransaction();
 
 const { signature, confirmation } = await client.sponsorAndSend({
   instructions: [transferIx],
   externalSign: async (transaction) => {
-    const { signedTransaction } = await signTransaction({ transaction, wallet });
-    return new Uint8Array(signedTransaction);
+    return signTransaction({
+      transaction,
+      wallet,
+    });
   },
 });
 ```
@@ -75,51 +77,70 @@ See [`examples/sponsorship-with-privy.ts`](./examples/sponsorship-with-privy.ts)
 
 ## Usage with Dynamic
 
-Dynamic's signer uses `@solana/web3.js` `VersionedTransaction` internally (already a transitive dependency of `@dynamic-labs/solana` — no extra install needed). Compile the transaction to bytes, deserialize for Dynamic's signer via dynamic import, then decode back for sponsorship:
+Dynamic's Solana signer operates on `@solana/web3.js` transactions. Keep that
+interop at the `externalSign` boundary: let this SDK build and sponsor the
+`@solana/kit` transaction, then deserialize the wire bytes for Dynamic to sign.
+Use `signTransaction` here, not `signAndSendTransaction`, because ZeroDev
+broadcasts the sponsored transaction.
 
 ```typescript
-import { compileTransaction, getTransactionEncoder, getTransactionDecoder } from "@solana/kit";
 import { isSolanaWallet } from "@dynamic-labs/solana";
 import { useDynamicContext } from "@dynamic-labs/sdk-react-core";
+import { address, createNoopSigner, lamports } from "@solana/kit";
+import { getTransferSolInstruction } from "@solana-program/system";
+import { createZeroDevSponsorClient } from "@zerodev/solana-sponsorship-sdk";
 
 const { primaryWallet } = useDynamicContext();
-if (!primaryWallet || !isSolanaWallet(primaryWallet)) throw new Error("No Solana wallet");
+if (!primaryWallet || !isSolanaWallet(primaryWallet)) {
+  throw new Error("No Solana wallet");
+}
 
-// Build the transaction message with pipe() as in Quick Start, then:
-const unsignedTx = compileTransaction(message);
-const encoded = new Uint8Array(getTransactionEncoder().encode(unsignedTx));
+const client = createZeroDevSponsorClient({
+  projectId: PROJECT_ID,
+  network: "mainnet",
+  solanaRpcUrl: "https://api.mainnet-beta.solana.com",
+});
 
-// Sign with Dynamic, then decode and sponsor.
-// The `as any` casts are needed because Dynamic's signer types may differ
-// from the @solana/web3.js VersionedTransaction import.
-const { VersionedTransaction } = await import("@solana/web3.js");
 const signer = await primaryWallet.getSigner();
-const versionedTx = VersionedTransaction.deserialize(encoded);
-const signedTx = await signer.signTransaction(versionedTx as any);
-const decoded = getTransactionDecoder().decode((signedTx as any).serialize());
-const result = await sponsorTransaction(sponsorshipRpc, decoded);
+const transferIx = getTransferSolInstruction({
+  source: createNoopSigner(address(primaryWallet.address)),
+  destination: address(recipientAddress),
+  amount: lamports(5_000n),
+});
+
+const { signature, confirmation } = await client.sponsorAndSend({
+  instructions: [transferIx],
+  externalSign: async (wireBytes) => {
+    const { VersionedTransaction } = await import("@solana/web3.js");
+    const transaction = VersionedTransaction.deserialize(wireBytes);
+    const signedTransaction = await signer.signTransaction(transaction);
+    return signedTransaction.serialize();
+  },
+});
 ```
+
+Install `@solana/web3.js` in apps that do not already get it from Dynamic.
 
 See [`examples/sponsorship-with-dynamic.ts`](./examples/sponsorship-with-dynamic.ts) for a complete example.
 
 ## Passkeys & Session Keys
 
-The SDK ships a complete browser-passkey flow on top of a sponsored [swig wallet](https://swig.zerodev.app/). You get:
+The SDK ships a complete browser-passkey flow on top of a sponsored [swig wallet](https://swig.zerodev.app/). One client object, one `PasskeyAccount` per credential:
 
-- **Passkey-controlled wallets** — a swig wallet whose root authority is a Secp256r1 (P-256) WebAuthn credential. The user holds the only private key; you never see it.
-- **Session keys** — a short-lived plain Ed25519 keypair that the passkey delegates to, so most transactions go through without a WebAuthn prompt. Useful for high-frequency UX (gameplay, in-app trades, batched ops).
-- **Sponsored every step** — wallet creation, session creation, session-signed sends, and direct passkey-signed sends are all paid by the sponsor server.
+- **Passkey-controlled wallets** — the user holds the only private key.
+- **Session keys** — short-lived Ed25519 delegates that skip WebAuthn prompts for high-frequency UX.
+- **Sponsored every step.**
 
 All snippets below run in a browser. For Node / CI use, see [Testing without a browser](#testing-without-a-browser).
 
 ### Concepts
 
-| Term | What it is |
-| --- | --- |
-| **`PasskeySigner`** | Wraps a registered WebAuthn credential (`credentialId`, 33-byte compressed P-256 pubkey, `rpId`) and exposes `sign(challenge)`. Built with `createBrowserPasskeySigner`. |
-| **Passkey wallet** | A swig PDA whose root authority is the passkey. Created via `createPasskeyWallet` (session-backed) or `createDirectPasskeyWallet` (plain). |
-| **Session key** | Plain `KeyPairSigner` minted by the SDK and registered on the wallet as a delegate authority that expires at a fixed slot. Created via `createSessionKey`. |
-| **`MAX_SESSION_SLOTS`** | Swig's hard cap on session duration (`216_000` ≈ 24h at 400 ms/slot). `createSessionKey` rejects anything larger. |
+| Term                    | What it is                                                                                                                                                                                                                           |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **`Credential`**        | `{credentialId, publicKeyBytes, rpId}` from a registered WebAuthn passkey. `publicKeyBytes` is the 33-byte compressed P-256 pubkey; extract via `extractCompressedP256`.                                                             |
+| **`PasskeyAccount`**    | A swig wallet whose root authorities are bound to a passkey. Returned by `client.passkey.createAccount`. Holds both a session-authority role and a direct-passkey role on the same swig — the SDK routes by `signWith` at send time. |
+| **`SessionKey`**        | Plain `KeyPairSigner` minted by the SDK and registered as a delegate on the account, expiring at a fixed slot. Create via `account.createSession`.                                                                                   |
+| **`MAX_SESSION_SLOTS`** | Swig's hard cap on session duration (`216_000n` ≈ 24h at 400 ms/slot).                                                                                                                                                               |
 
 ### Step 1 — Register a passkey
 
@@ -128,7 +149,9 @@ The SDK doesn't dictate which passkey server you use; it just needs the `credent
 ```typescript
 import { extractCompressedP256 } from "@zerodev/solana-sponsorship-sdk";
 
-const cred = (await navigator.credentials.create({ publicKey: createOptions })) as PublicKeyCredential;
+const cred = (await navigator.credentials.create({
+  publicKey: createOptions,
+})) as PublicKeyCredential;
 const publicKeyBytes = extractCompressedP256(cred); // 33-byte compressed P-256
 
 const credential = {
@@ -140,127 +163,103 @@ const credential = {
 
 `extractCompressedP256` enforces ES256 (`alg = -7`) — the only curve the on-chain swig verifier accepts.
 
-### Step 2 — Build a `PasskeySigner`
+### Step 2 — Create the client and the account
 
 ```typescript
-import { passkey } from "@zerodev/solana-sponsorship-sdk";
-
-const signer = passkey.createBrowserPasskeySigner({
-  credentialId: credential.credentialId,
-  publicKeyBytes: credential.publicKeyBytes,
-  rpId: credential.rpId,
-});
-```
-
-The signer holds no state — cache it per credential rather than rebuilding per-tx.
-
-### Step 3 — Create a wallet + session in one shot
-
-The most common shape: one sponsored swig create, one sponsored session-create, one signer the rest of the session can use without WebAuthn prompts.
-
-```typescript
-import { createSolanaRpc } from "@solana/kit";
-import { createSponsorshipRpc, passkey } from "@zerodev/solana-sponsorship-sdk";
-
-const sponsorshipRpc = createSponsorshipRpc({ endpoint: SPONSOR_RPC_URL });
-const solanaRpc = createSolanaRpc(SOLANA_RPC_URL);
-
-const result = await passkey.createPasskeyWalletWithSession({
-  sponsorshipRpc,
-  solanaRpc,
-  credentialId: credential.credentialId,
-  publicKeyBytes: credential.publicKeyBytes,
-  passkeySigner: signer,
-  sessionDurationSlots: 5_000n, // ~33 min on mainnet (400 ms/slot)
-});
-
-if ("sessionError" in result) {
-  // Wallet was created successfully but session bootstrap failed.
-  // `result.wallet` is usable; retry session creation later via createSessionKey.
-  throw result.sessionError;
-}
-
-const { wallet, walletSignature, session, sessionSignature } = result;
-```
-
-Or do the two steps separately if you want more control over confirmation between them:
-
-```typescript
-const { wallet, signature: createSig } = await passkey.createPasskeyWallet({
-  sponsorshipRpc,
-  solanaRpc,
-  credentialId: credential.credentialId,
-  publicKeyBytes: credential.publicKeyBytes,
-});
-// await your own confirmation here...
-
-const { session, signature: sessionSig } = await passkey.createSessionKey({
-  wallet: wallet.address,
-  passkeySigner: signer,
-  durationSlots: 5_000n,
-  sponsorshipRpc,
-  solanaRpc,
-});
-```
-
-### Step 4 — Send session-signed transactions
-
-The session signer pays no SOL and prompts no WebAuthn UI. The sponsor server still pays fees and broadcasts.
-
-```typescript
-import {
-  attachAccount,
-  createZeroDevSponsorClient,
-} from "@zerodev/solana-sponsorship-sdk";
+import { createZeroDevSponsorClient } from "@zerodev/solana-sponsorship-sdk";
 
 const client = createZeroDevSponsorClient({
   projectId: PROJECT_ID,
-  network: "devnet",
-  solanaRpcUrl: SOLANA_RPC_URL,
+  network: "devnet", // or "mainnet"
 });
-const account = await attachAccount({ wallet, client });
 
-const { signature } = await account.send({
-  signWith: session,                // from createSessionKey
-  instructions: [transferIx],       // your app's swig-authorized instructions
+// One account per credential. Default authorities cover both signing paths.
+const { account } = await client.passkey.createAccount({
+  credential, // {credentialId, publicKeyBytes, rpId}
+  // authorities: ['session', 'direct']  // default — explicit if you want
 });
+
+// account.address       — the swig PDA
+// account.depositAddress — the inner address; this is where SOL lives
 ```
 
-`account.send` throws `SessionExpiredError` if the current slot is past `session.expiresAtSlot` — catch it and prompt the user to re-authorise via `createSessionKey`.
-
-`account.send` wraps instructions that are authorized by the swig role plus the sponsor fee payer. It does not accept arbitrary additional non-swig transaction signers yet; use `client.sponsorAndSend` directly for transactions that need extra signer composition.
-
-### Direct passkey signing (no session)
-
-For high-value or admin operations you may want every tx to go through a WebAuthn prompt. That requires a **direct** passkey wallet — its root authority is `createSecp256r1AuthorityInfo` (plain), not `createSecp256r1SessionAuthorityInfo`. Only the direct flavour supports swig's `signV1` path.
+Or do create + first session in one orchestration:
 
 ```typescript
-const { wallet: directWallet } = await passkey.createDirectPasskeyWallet({
-  sponsorshipRpc,
-  solanaRpc,
-  credentialId: credential.credentialId,
-  publicKeyBytes: credential.publicKeyBytes,
+const result = await client.passkey.createAccountWithSession({
+  credential,
+  sessionDurationSlots: 5_000n, // ~33 min on mainnet (400 ms/slot)
 });
 
-const directAccount = await attachAccount({ wallet: directWallet, client });
-
-const { signature } = await directAccount.send({
-  // `kind: 'passkey'` triggers a WebAuthn prompt and signs via swig's signV1 path.
-  signWith: { kind: "passkey", signer },
-  instructions: [transferIx],
-});
+if (result.kind === "wallet_failed") {
+  // The wallet creation transaction failed on-chain. The swig PDA does
+  // not exist. result.walletSignature/walletAddress identify the
+  // attempted broadcast; result.walletError carries the chain error.
+  throw result.walletError;
+}
+if (result.kind === "session_failed") {
+  // The wallet exists but session bootstrap failed. result.account is
+  // usable; retry via account.createSession.
+  console.warn(result.sessionError);
+}
+// result.kind === "ok" — narrow and use account + session.
+const { account, session } = result;
 ```
 
-### One passkey, two wallets
+### Step 3 — Send session-signed transactions
 
-If your app needs **both** session-signed UX and direct passkey signing for the same user, mint both wallet types from the same credential at registration time:
+Session-signed transactions skip WebAuthn prompts and pay no SOL (sponsor covers it).
 
 ```typescript
-const sessionBacked = await passkey.createPasskeyWallet({ ...common });
-const direct       = await passkey.createDirectPasskeyWallet({ ...common });
+const { signature } = await account.transferSol({
+  to: recipientAddress,
+  lamports: 100_000n,
+  signWith: session,
+});
+
+const tokenResult = await account.transferToken({
+  mint,
+  to: recipientAddress,
+  amount: 1_000_000n,
+  decimals: 6,
+  signWith: session,
+});
 ```
 
-This is the pattern the [`solana-passkey-e2e`](https://github.com/zerodevapp/solana-passkey-e2e) demo uses. Two wallets is the simplest way to support both signing paths — each wallet has exactly one passkey role, which keeps the SDK's "exactly one passkey role" invariant satisfied.
+`account.send({signWith, instructions})` is the general form for multi-instruction sends; `account.transferSol` and `account.transferToken` are single-call conveniences.
+
+### Step 4 — Send passkey-signed transactions (no session, prompts WebAuthn)
+
+For high-value or admin operations, sign each tx with the passkey directly. **Same account**, just different `signWith`:
+
+```typescript
+const { signature } = await account.transferSol({
+  to: recipientAddress,
+  lamports: 100_000n,
+  signWith: { kind: "passkey" }, // triggers WebAuthn prompt
+});
+```
+
+The `PasskeySigner` is auto-resolved from the same per-credential cache that `account.createSession` uses — primed by `client.passkey.createAccount` / `client.passkey.attachAccount`. Pass an explicit `{ kind: "passkey", signer }` only when you need to override the cached entry or when the cache cannot be primed.
+
+This works because `client.passkey.createAccount` creates ONE swig wallet with BOTH authorities (session and direct) by default. If you want a session-only or direct-only account, pass `authorities: ['session']` or `authorities: ['direct']`.
+
+### Step 5 — Persist and rehydrate sessions
+
+```typescript
+// Serialize for IndexedDB / localStorage.
+const blob = await account.exportSession(session);
+
+// After reload:
+const account = await client.passkey.attachAccount({
+  walletAddress,
+  credential,
+});
+const session = await account.importSession(blob);
+// throws SessionExpiredError if past expiresAtSlot
+// throws WrongAccountError if the blob was bound to a different account
+// throws WrongNetworkError if the blob was minted on a different chainId
+```
 
 ### Testing without a browser
 
@@ -271,21 +270,14 @@ import { createSoftwarePasskeySigner } from "@zerodev/solana-sponsorship-sdk/tes
 
 const signer = await createSoftwarePasskeySigner({ rpId: "localhost" });
 
-// `signer` is a `PasskeySigner` — drop into createPasskeyWallet,
-// createSessionKey, and account.send unchanged.
+// `signer` is a `PasskeySigner` — drop into the same client.passkey.* flows
+// in place of the browser-resolved signer.
 ```
 
-### Errors
-
-| Error | Meaning |
-| --- | --- |
-| `SessionExpiredError` | `currentSlot >= session.expiresAtSlot` at build time. Re-create the session. |
-| `SessionBootstrapError` | Returned by `createPasskeyWalletWithSession` when the wallet was created but session creation failed or timed out. `result.wallet` is still valid; retry `createSessionKey`. |
-| `passkey-signed transaction requires unsupported non-sponsor signature(s)` | You called `account.send` with `signWith: { kind: 'passkey', signer }` against a session-backed wallet, or supplied instructions that require an extra non-sponsor transaction signature. Either pass `signWith: session` (session-key path), mint a direct wallet with `createDirectPasskeyWallet`, or compose the transaction manually with `client.sponsorAndSend`. |
 
 ### End-to-end reference
 
-The full canonical flow — register → both wallets → session key → session-signed transfer → direct passkey-signed transfer — lives in [`solana-passkey-e2e`](https://github.com/zerodevapp/solana-passkey-e2e). The Playwright `real mode` spec drives the same code path against a local validator and a live passkey server, so it's the closest thing to a runnable production example.
+The full canonical flow — register → account → session key → session-signed transfer → direct passkey-signed transfer — lives in [`solana-passkey-e2e`](https://github.com/zerodevapp/solana-passkey-e2e). The Playwright `real mode` spec drives the same code path against a local validator and a live passkey server, so it's the closest thing to a runnable production example.
 
 ## Documentation
 
@@ -299,46 +291,44 @@ The full canonical flow — register → both wallets → session key → sessio
 ### API Reference
 
 #### `createSponsorshipRpc(config: SponsorshipConfig)`
+
 Creates a sponsorship RPC client for interacting with the sponsorship server.
 
 #### `sponsorTransaction(rpc, message)`
+
 Sponsors a transaction and returns a `SponsorshipResponse`.
 `response.signature` is the broadcast transaction signature, and `response.message` is the sponsored base64 wire transaction returned by the server.
 
 #### `getFeePayer()`
+
 Gets the sponsor's fee payer address from the sponsorship server.
 
-### Passkey API (`passkey.*`)
+### Passkey API
 
-All re-exported under both `import { passkey } from "..."` and as named top-level imports (`coseToCompressedP256`, `spkiToCompressedP256`, `extractCompressedP256`).
+| Symbol                                                                                                                                                                                                                                                                                                                                            | Purpose                                                                                                                                                                                                                                                                                                                                                        |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `createZeroDevSponsorClient(params)`                                                                                                                                                                                                                                                                                                              | High-level sponsor client with cached fee-payer lookup, `sponsorAndSend`, and the `client.passkey.*` surface.                                                                                                                                                                                                                                                  |
+| `client.passkey.createAccount({credential, authorities?, walletId?, confirm?})`                                                                                                                                                                                                                                                                   | Mint a swig wallet with the requested authorities. Default is `['session', 'direct']` — one swig handling both signing paths. `confirm: false` skips wallet confirmation and returns a lazy account whose `depositAddress` resolves on first use.                                                                                                              |
+| `client.passkey.createAccountWithSession({credential, authorities?, sessionDurationSlots, walletConfirmation?, sessionConfirmation?, walletId?})`                                                                                                                                                                                                 | Create the account and its first session in one orchestrated flow. Tagged-union result: `{kind: 'ok' \| 'session_failed' \| 'wallet_failed', ...}`. `wallet_failed` carries `walletError: WalletConfirmationError` with no `account` (the PDA doesn't exist); `session_failed` carries the live `account` so the caller can retry via `account.createSession`. |
+| `client.passkey.attachAccount({walletAddress, credential})`                                                                                                                                                                                                                                                                                       | Rehydrate an existing account after a page reload. Verifies on-chain that the swig has a role for the supplied credential.                                                                                                                                                                                                                                     |
+| `account.createSession({durationSlots, passkeySigner?, confirm?})`                                                                                                                                                                                                                                                                                | Delegate a fresh `KeyPairSigner` as a time-bound authority. `passkeySigner` is auto-resolved from the client's internal cache when omitted.                                                                                                                                                                                                                    |
+| `account.exportSession(session)` / `account.importSession(blob)`                                                                                                                                                                                                                                                                                  | Async session persistence helpers. Blobs are scoped to this account and `chainId`.                                                                                                                                                                                                                                                                             |
+| `account.send({signWith, instructions, confirm?})`                                                                                                                                                                                                                                                                                                | Route through the right swig role (session, direct passkey, or arbitrary ed25519) based on `signWith`.                                                                                                                                                                                                                                                         |
+| `account.transferSol({to, lamports, signWith, confirm?})`                                                                                                                                                                                                                                                                                         | Single-call convenience for SOL transfer from the account's `depositAddress`.                                                                                                                                                                                                                                                                                  |
+| `account.transferToken({mint, to, amount, decimals, signWith, confirm?, tokenProgram?})`                                                                                                                                                                                                                                                          | Single-call convenience for SPL Token / Token-2022 transfers. Derives source/destination ATAs and prepends idempotent destination ATA creation.                                                                                                                                                                                                                |
+| `passkey.createBrowserPasskeySigner({credentialId, publicKeyBytes, rpId})`                                                                                                                                                                                                                                                                        | Pure helper — build a `PasskeySigner` from a registered credential. Not normally needed (cached by the client).                                                                                                                                                                                                                                                |
+| `passkey.computePasskeyChallenge(message)`                                                                                                                                                                                                                                                                                                        | SHA-256 of the wire-message preimage used as the WebAuthn challenge.                                                                                                                                                                                                                                                                                           |
+| `extractCompressedP256(cred)` / `coseToCompressedP256(cose)` / `spkiToCompressedP256(spki)`                                                                                                                                                                                                                                                       | Pull a 33-byte compressed P-256 pubkey from various input formats.                                                                                                                                                                                                                                                                                             |
+| `passkey.MAX_SESSION_SLOTS`                                                                                                                                                                                                                                                                                                                       | `216_000n` — swig's hard cap on session duration.                                                                                                                                                                                                                                                                                                              |
+| `passkey.SessionExpiredError`, `passkey.SessionBootstrapError`, `passkey.WalletConfirmationError`, `passkey.WrongAccountError`, `passkey.WrongNetworkError`, `passkey.MalformedSessionBlobError`, `passkey.UnexportableSessionError`, `passkey.SessionConfirmationError`, `passkey.AttachAccountMismatchError`, `passkey.CredentialMismatchError` | Typed errors — see [Errors](#errors).                                                                                                                                                                                                                                                                                                                          |
 
-| Symbol | Purpose |
-| --- | --- |
-| `createBrowserPasskeySigner({ credentialId, publicKeyBytes, rpId })` | Build a `PasskeySigner` from a registered credential. |
-| `createPasskeyWallet(params)` | Mint a session-backed swig wallet (use with `createSessionKey`). |
-| `createDirectPasskeyWallet(params)` | Mint a direct-Secp256r1 swig wallet (use with `account.send({ signWith: { kind: 'passkey', signer } })`). |
-| `createPasskeyWalletWithSession(params)` | Convenience: create the session-backed wallet **and** its first session key in one call. |
-| `createSessionKey(params)` | Delegate a fresh `KeyPairSigner` as a time-bound authority on an existing wallet. |
-| `buildCreatePasskeyWalletTx(params)` / `buildCreateDirectPasskeyWalletTx(params)` | Lower-level: return the unsigned `TransactionMessage` instead of sponsoring + broadcasting. |
-| `computePasskeyChallenge(message)` | SHA-256 of the wire-message preimage used as the WebAuthn challenge. |
-| `passkeySignerToSigningFn(signer)` | Adapter from `PasskeySigner` to `@swig-wallet/lib`'s `UpstreamSigningFn`. |
-| `extractCompressedP256(cred)` | Pull a 33-byte compressed P-256 pubkey out of a WebAuthn `PublicKeyCredential`. |
-| `coseToCompressedP256(cose)` / `spkiToCompressedP256(spki)` | Lower-level conversions for COSE and SPKI inputs. |
-| `MAX_SESSION_SLOTS` | `216_000n` — swig's hard cap on session duration. |
-| `SessionExpiredError`, `SessionBootstrapError` | Typed errors — see [Errors](#errors). |
-
-### Account API
-
-| Symbol | Purpose |
-| --- | --- |
-| `createZeroDevSponsorClient(params)` | High-level sponsor client with cached fee-payer lookup and `sponsorAndSend`. |
-| `attachAccount({ wallet, client })` | Attach a `PasskeyWallet` and send swig-authorized instructions via `account.send` or `account.transferSol`. |
+Power users who want to compose their own swig-authorized transactions can also import `getSwigTransferSolInstruction`, `getSwigTransferTokenInstruction`, and `getSwigCreateAssociatedTokenIdempotentInstruction` directly — these are the underlying builders that the account convenience methods wrap.
 
 ### Testing helpers (`@zerodev/solana-sponsorship-sdk/testing`)
 
-| Symbol | Purpose |
-| --- | --- |
-| `createSoftwarePasskeySigner({ rpId })` | In-memory P-256 `PasskeySigner` for Node tests; no WebAuthn ceremony. |
+| Symbol                                          | Purpose                                                                                 |
+| ----------------------------------------------- | --------------------------------------------------------------------------------------- |
+| `createSoftwarePasskeySigner({ rpId })`         | In-memory P-256 `PasskeySigner` for Node tests; no WebAuthn ceremony.                   |
 | `buildClientDataJSON`, `buildAuthenticatorData` | Low-level helpers for constructing canonical WebAuthn assertion components in fixtures. |
 
 ## License

@@ -46,3 +46,23 @@ function hasPublicKeyMethods(response: AuthenticatorResponse | PublicKeyCredenti
   const candidate = response as Partial<PublicKeyCredentialResponseLike>;
   return typeof candidate.getPublicKey === "function" && typeof candidate.getPublicKeyAlgorithm === "function";
 }
+
+/**
+ * Internal — cache key for PasskeySigner lookup by credentialId. Lowercase hex,
+ * no `0x` prefix.
+ */
+export function hexCredentialId(credentialId: Uint8Array): string {
+  let out = "";
+  for (const b of credentialId) out += b.toString(16).padStart(2, "0");
+  return out;
+}
+
+/**
+ * Internal — constant-shape byte-array equality. Used by passkey-namespace
+ * (signer cache mismatch checks) and account-signing (passkey signer ↔
+ * wallet match assertion).
+ */
+export function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  return a.every((byte, index) => byte === b[index]);
+}

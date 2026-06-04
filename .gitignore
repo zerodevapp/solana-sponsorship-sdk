@@ -42,3 +42,4 @@ coverage/
 
 # Claude scratch space (designs, worktrees, plans — local-only)
 .claude/
+docs/

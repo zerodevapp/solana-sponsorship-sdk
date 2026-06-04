@@ -1,8 +1,10 @@
 import { describe, it, expect, beforeEach, afterEach, mock } from "bun:test";
+import { address } from "@solana/kit";
 import { createZeroDevSponsorClient } from "../../client";
 import { ChainId } from "../../client/chain";
 
 const TEST_FEE_PAYER = "11111111111111111111111111111111";
+const TEST_ADDRESS = address("11111111111111111111111111111111");
 
 let originalFetch: typeof globalThis.fetch;
 beforeEach(() => {
@@ -22,7 +24,10 @@ function mockSponsorFetch(responseMap: Record<string, unknown>) {
           JSON.stringify({
             jsonrpc: "2.0",
             id: body.id,
-            error: { code: -32601, message: `Method not found: ${body.method}` },
+            error: {
+              code: -32601,
+              message: `Method not found: ${body.method}`,
+            },
           }),
         );
       }
@@ -33,6 +38,11 @@ function mockSponsorFetch(responseMap: Record<string, unknown>) {
   );
   globalThis.fetch = fetchMock as typeof fetch;
   return fetchMock;
+}
+
+function firstFetchUrl(fetchMock: { mock: { calls: unknown[] } }): string {
+  const [input] = fetchMock.mock.calls[0] as [RequestInfo | URL, RequestInit?];
+  return input.toString();
 }
 
 describe("createZeroDevSponsorClient", () => {
@@ -65,28 +75,7 @@ describe("createZeroDevSponsorClient", () => {
     expect(client.chainId).toBe(ChainId.SolanaMainnet);
   });
 
-  it("exposes a sponsorshipRpc whose endpoint is templated from projectId+chainId", async () => {
-    const fetchMock = mockSponsorFetch({
-      zd_getFeePayer: { feePayer: TEST_FEE_PAYER },
-    });
-
-    const client = createZeroDevSponsorClient({
-      projectId: "abc",
-      network: "devnet",
-    });
-    await client.sponsorshipRpc.getFeePayer().send();
-
-    const callArgs = fetchMock.mock.calls[0] as [
-      RequestInfo | URL,
-      RequestInit,
-    ];
-    expect(callArgs[0].toString()).toBe(
-      "https://rpc.zerodev.app/api/v3/svm/abc/chain/9034109931",
-    );
-  });
-
   it("exposes a solanaRpc bound to the configured solanaRpcUrl", async () => {
-    // Solana Kit's RPC posts JSON-RPC bodies; intercept to confirm URL.
     const fetchMock = mock(
       async (_url: RequestInfo | URL, _init?: RequestInit) =>
         new Response(
@@ -105,15 +94,9 @@ describe("createZeroDevSponsorClient", () => {
       solanaRpcUrl: "https://my-rpc.example.com",
     });
     // Any call works — pick one that exists on SolanaRpcApi.
-    await client.solanaRpc
-      .getBalance("11111111111111111111111111111111" as any)
-      .send();
+    await client.solanaRpc.getBalance(TEST_ADDRESS).send();
 
-    const callArgs = fetchMock.mock.calls[0] as [
-      RequestInfo | URL,
-      RequestInit,
-    ];
-    expect(callArgs[0].toString()).toBe("https://my-rpc.example.com");
+    expect(firstFetchUrl(fetchMock)).toBe("https://my-rpc.example.com");
   });
 
   it("defaults solanaRpcUrl to api.devnet.solana.com on devnet", async () => {
@@ -133,20 +116,71 @@ describe("createZeroDevSponsorClient", () => {
       projectId: "abc",
       network: "devnet",
     });
-    await client.solanaRpc
-      .getBalance("11111111111111111111111111111111" as any)
-      .send();
+    await client.solanaRpc.getBalance(TEST_ADDRESS).send();
 
-    const callArgs = fetchMock.mock.calls[0] as [
-      RequestInfo | URL,
-      RequestInit,
-    ];
-    expect(callArgs[0].toString()).toBe("https://api.devnet.solana.com");
+    expect(firstFetchUrl(fetchMock)).toBe("https://api.devnet.solana.com");
   });
 
   it("requires solanaRpcUrl on mainnet (no public default)", () => {
     expect(() =>
       createZeroDevSponsorClient({ projectId: "abc", network: "mainnet" }),
     ).toThrow(/solanaRpcUrl/);
+  });
+
+  it("uses sponsorshipRpcUrl override when supplied", async () => {
+    const fetchMock = mockSponsorFetch({
+      zd_getFeePayer: { feePayer: TEST_FEE_PAYER },
+    });
+
+    const client = createZeroDevSponsorClient({
+      projectId: "abc",
+      network: "devnet",
+      sponsorshipRpcUrl: "http://127.0.0.1:8989/custom",
+    });
+    await client.sponsorshipRpc.getFeePayer().send();
+
+    expect(firstFetchUrl(fetchMock)).toBe("http://127.0.0.1:8989/custom");
+  });
+
+  it("falls back to the derived endpoint when sponsorshipRpcUrl is omitted", async () => {
+    const fetchMock = mockSponsorFetch({
+      zd_getFeePayer: { feePayer: TEST_FEE_PAYER },
+    });
+
+    const client = createZeroDevSponsorClient({
+      projectId: "abc",
+      network: "devnet",
+    });
+    await client.sponsorshipRpc.getFeePayer().send();
+
+    expect(firstFetchUrl(fetchMock)).toBe(
+      "https://rpc.zerodev.app/api/v3/svm/abc/chain/9034109931",
+    );
+  });
+
+  it("invokes sponsorshipRpcUrl callable with (projectId, chainId) and uses the returned URL", async () => {
+    const fetchMock = mockSponsorFetch({
+      zd_getFeePayer: { feePayer: TEST_FEE_PAYER },
+    });
+
+    const calls: Array<[string, ChainId]> = [];
+    const urlFor = mock((projectId: string, chainId: ChainId) => {
+      calls.push([projectId, chainId]);
+      return `https://sponsor.example.com/${projectId}/chain/${chainId}`;
+    });
+
+    const client = createZeroDevSponsorClient({
+      projectId: "myProj",
+      chainId: ChainId.SolanaDevnet,
+      sponsorshipRpcUrl: urlFor,
+    });
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toEqual(["myProj", ChainId.SolanaDevnet]);
+
+    await client.sponsorshipRpc.getFeePayer().send();
+    expect(firstFetchUrl(fetchMock)).toBe(
+      `https://sponsor.example.com/myProj/chain/${ChainId.SolanaDevnet}`,
+    );
   });
 });

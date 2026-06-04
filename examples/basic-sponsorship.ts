@@ -1,101 +1,54 @@
 import {
-  createTransactionMessage,
-  pipe,
-  setTransactionMessageLifetimeUsingBlockhash,
-  address,
-  blockhash,
-  lamports,
-  createSolanaRpc,
-  devnet,
-  generateKeyPairSigner,
   createKeyPairSignerFromBytes,
-  partiallySignTransactionMessageWithSigners,
-  appendTransactionMessageInstructions,
-  setTransactionMessageFeePayerSigner,
-  createNoopSigner,
+  generateKeyPairSigner,
+  lamports,
 } from "@solana/kit";
 import { getTransferSolInstruction } from "@solana-program/system";
-import { sponsorTransaction, createSponsorshipRpc } from "@zerodev/solana-sponsorship-sdk";
+import { createZeroDevSponsorClient } from "@zerodev/solana-sponsorship-sdk";
 import { readFileSync } from "fs";
 
 async function main() {
-  // Load sender keypair from PRIVATE_KEY env var (path to JSON keyfile)
   const keyPath = process.env.PRIVATE_KEY;
   if (!keyPath) {
-    throw new Error("PRIVATE_KEY env var must be set to the path of a Solana keypair JSON file");
+    throw new Error(
+      "PRIVATE_KEY env var must be set to the path of a Solana keypair JSON file",
+    );
   }
-  const keyBytes = new Uint8Array(JSON.parse(readFileSync(keyPath, "utf-8")));
-  const fromKeypair = await createKeyPairSignerFromBytes(keyBytes);
 
   const projectId = process.env.PROJECT_ID;
   if (!projectId) {
     throw new Error("PROJECT_ID env var must be set to a ZeroDev project ID");
   }
 
-  // Create RPC clients
-  const sponsorshipRpc = createSponsorshipRpc({
-    endpoint: `https://rpc.zerodev.app/api/v3/svm/${projectId}/chain/9034109931`,
+  const keyBytes = new Uint8Array(JSON.parse(readFileSync(keyPath, "utf-8")));
+  const from = await createKeyPairSignerFromBytes(keyBytes);
+  const to = await generateKeyPairSigner();
+
+  const client = createZeroDevSponsorClient({
+    projectId,
+    network: "devnet",
   });
 
-  const solanaRpc = createSolanaRpc(devnet("https://api.devnet.solana.com"));
+  console.log("From address:", from.address);
+  console.log("To address:", to.address);
 
-  // Get a recent blockhash for the transaction
-  const {
-    value: { blockhash: recentBlockhash, lastValidBlockHeight },
-  } = await solanaRpc.getLatestBlockhash({ commitment: "finalized" }).send();
-
-  // Random recipient
-  const toKeypair = await generateKeyPairSigner();
-  const toAddress = toKeypair.address;
-
-  console.log("From address:", fromKeypair.address);
-  console.log("To address:", toAddress);
-
-  const amount = lamports(5000000n);
-
-  // Create transfer instruction using @solana-program/system
   const transferInstruction = getTransferSolInstruction({
-    source: fromKeypair,
-    destination: toAddress,
-    amount,
+    source: from,
+    destination: to.address,
+    amount: lamports(5_000_000n),
   });
-
-  const feePayer = await sponsorshipRpc.getFeePayer().send();
-  console.log("feePayer", feePayer);
 
   try {
-    // Create and sponsor the transaction message
-    const sponsoredMessage = pipe(
-      // Create a base transaction message
-      createTransactionMessage({ version: 0 }),
-      (message) =>
-        setTransactionMessageFeePayerSigner(
-          createNoopSigner(address(feePayer)),
-          message
-        ),
-      // Add transfer instruction
-      (message) =>
-        appendTransactionMessageInstructions([transferInstruction], message),
-      // Set the blockhash
-      (message) =>
-        setTransactionMessageLifetimeUsingBlockhash(
-          {
-            blockhash: blockhash(recentBlockhash),
-            lastValidBlockHeight,
-          },
-          message
-        )
-    );
-
-    const signedMessage =
-      await partiallySignTransactionMessageWithSigners(sponsoredMessage);
-
-    const response = await sponsorTransaction(sponsorshipRpc, signedMessage);
+    const { signature, confirmation } = await client.sponsorAndSend({
+      instructions: [transferInstruction],
+      signers: [from],
+    });
 
     console.log("Transaction sponsored and broadcast by server!");
+    console.log("Confirmation:", confirmation?.kind ?? "broadcast");
     console.log(
       "Transaction hash:",
-      `https://explorer.solana.com/tx/${response.signature}?cluster=devnet`
+      `https://explorer.solana.com/tx/${signature}?cluster=devnet`,
     );
   } catch (error: any) {
     console.error("Failed to sponsor transaction:", error.message);
@@ -104,5 +57,4 @@ async function main() {
   }
 }
 
-// Run the example
 main().catch(console.error);

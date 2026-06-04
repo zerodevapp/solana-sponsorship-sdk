@@ -13,7 +13,14 @@ const validPasskeySignWith: SignWith = {
 
 void validPasskeySignWith;
 
-// @ts-expect-error passkey signing requires an explicit signer.
+// `signer` is optional; account.send resolves it from the namespace cache
+// when omitted. The shorthand "passkey" string is still invalid — SignWith
+// requires the {kind} object form.
+const cacheResolvedPasskeySignWith: SignWith = { kind: "passkey" };
+
+void cacheResolvedPasskeySignWith;
+
+// @ts-expect-error SignWith must be the {kind} object form, not a bare string.
 const shorthandPasskeySignWith: SignWith = "passkey";
 
 void shorthandPasskeySignWith;

@@ -1,15 +1,9 @@
 import type {
   Address,
   Commitment,
-  compileTransaction,
   KeyPairSigner,
-  Rpc,
-  SolanaRpcApi,
 } from "@solana/kit";
 import type { KitInstruction, SigningResult } from "@swig-wallet/lib";
-
-import type { SponsorshipRpc } from "../sponsorship.js";
-import type { SessionBootstrapError } from "./errors.js";
 
 export type PasskeyWallet = {
   address: Address;
@@ -35,41 +29,6 @@ export type SessionKey = {
   expiresAtSlot: bigint;
 };
 
-export type BuildCreatePasskeyWalletTxParams = {
-  sponsorshipRpc: SponsorshipRpc;
-  solanaRpc: Rpc<SolanaRpcApi>;
-  passkeyPublicKeyBytes: Uint8Array;
-  walletId?: Uint8Array;
-};
-
-export type BuildCreatePasskeyWalletTxResult = {
-  message: Parameters<typeof compileTransaction>[0];
-  walletAddress: Address;
-  walletId: Uint8Array;
-};
-
-export type CreatePasskeyWalletParams = {
-  sponsorshipRpc: SponsorshipRpc;
-  solanaRpc: Rpc<SolanaRpcApi>;
-  credentialId: Uint8Array;
-  publicKeyBytes: Uint8Array;
-  walletId?: Uint8Array;
-};
-
-export type CreateSessionKeyParams = {
-  wallet: Address;
-  passkeySigner: PasskeySigner;
-  durationSlots: bigint;
-  sponsorshipRpc: SponsorshipRpc;
-  solanaRpc: Rpc<SolanaRpcApi>;
-};
-
-export type CreatePasskeyWalletWithSessionParams = CreatePasskeyWalletParams & {
-  passkeySigner: PasskeySigner;
-  sessionDurationSlots: bigint;
-  walletConfirmation?: SignatureConfirmationOptions;
-};
-
 export type SignatureConfirmationOptions = {
   commitment?: Commitment;
   maxAttempts?: number;
@@ -88,19 +47,6 @@ export type SignatureConfirmationResult =
   | { kind: "confirmed" }
   | { kind: "failed"; message: string }
   | { kind: "timeout"; message: string };
-
-export type CreatePasskeyWalletWithSessionResult =
-  | {
-      wallet: PasskeyWallet;
-      walletSignature: string;
-      session: SessionKey;
-      sessionSignature: string;
-    }
-  | {
-      wallet: PasskeyWallet;
-      walletSignature: string;
-      sessionError: SessionBootstrapError;
-    };
 
 export type CompileWithSponsorParams = {
   feePayer: Address;

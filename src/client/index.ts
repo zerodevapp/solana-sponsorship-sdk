@@ -11,6 +11,7 @@ import {
   waitForSignatureConfirmation,
 } from "../passkey/confirmation.js";
 import type {
+  PasskeySigner,
   SignatureConfirmationOptions,
   SignatureConfirmationResult,
 } from "../passkey/types.js";
@@ -24,6 +25,10 @@ import {
   sponsorshipEndpointFor,
 } from "./chain.js";
 import {
+  createPasskeyNamespace,
+  type PasskeyNamespace,
+} from "./passkey-namespace.js";
+import {
   sponsorAndSend as sponsorAndSendImpl,
   type SponsorAndSendParams,
   type SponsorAndSendResult,
@@ -32,15 +37,18 @@ import {
 const DEFAULT_FEE_PAYER_TTL_MS = 5 * 60_000;
 
 export type ZeroDevSponsorClientCacheConfig = {
-  /**
-   * Fee payer cache TTL. Default 5 minutes. Set to 0 to disable.
-   */
+  /** Fee payer cache TTL. Default 5 minutes. Set 0 to disable. */
   feePayerTtlMs?: number;
 };
 
 export type ZeroDevSponsorClientConfig = {
   projectId: string;
   solanaRpcUrl?: string;
+  /**
+   * Sponsor RPC override. String is used as-is; function receives the resolved
+   * `projectId` and `chainId` once during client construction.
+   */
+  sponsorshipRpcUrl?: string | ((projectId: string, chainId: ChainId) => string);
   cache?: ZeroDevSponsorClientCacheConfig;
 } & (
   | { network: Network; chainId?: never }
@@ -57,14 +65,14 @@ export interface ZeroDevSponsorClient {
     options?: SignatureConfirmationOptions,
   ): Promise<SignatureConfirmationResult>;
   sponsorAndSend(params: SponsorAndSendParams): Promise<SponsorAndSendResult>;
-  /**
-   * Returns the sponsor's fee payer address, served from cache when fresh.
-   */
+  /** Returns the sponsor fee payer, cached while fresh. */
   getFeePayer(): Promise<Address>;
-  /**
-   * Clears the cached fee payer so the next call refetches from the sponsor.
-   */
+  /** Clears the cached fee payer. */
   invalidateFeePayer(): void;
+  /**
+   * Passkey account namespace with a per-client signer cache.
+   */
+  readonly passkey: PasskeyNamespace;
 }
 
 export function createZeroDevSponsorClient(
@@ -74,10 +82,14 @@ export function createZeroDevSponsorClient(
     config.chainId !== undefined
       ? config.chainId
       : chainIdForNetwork(config.network);
-  const endpoint = sponsorshipEndpointFor({
-    projectId: config.projectId,
-    chainId,
-  });
+  const endpoint =
+    typeof config.sponsorshipRpcUrl === "function"
+      ? config.sponsorshipRpcUrl(config.projectId, chainId)
+      : (config.sponsorshipRpcUrl ??
+        sponsorshipEndpointFor({
+          projectId: config.projectId,
+          chainId,
+        }));
   const sponsorshipRpc = createSponsorshipRpc({ endpoint });
 
   const network = config.network ?? networkForChainId(chainId);
@@ -112,7 +124,7 @@ export function createZeroDevSponsorClient(
     feePayerCache = null;
   };
 
-  return {
+  const baseClient: Omit<ZeroDevSponsorClient, "passkey"> = {
     projectId: config.projectId,
     chainId,
     sponsorshipRpc,
@@ -133,6 +145,15 @@ export function createZeroDevSponsorClient(
     getFeePayer,
     invalidateFeePayer,
   };
+
+  // Build in two steps because the passkey namespace closes over the client.
+  const client = baseClient as ZeroDevSponsorClient;
+  const signerCache = new Map<string, PasskeySigner>();
+  (client as { passkey: PasskeyNamespace }).passkey = createPasskeyNamespace(
+    client,
+    signerCache,
+  );
+  return client;
 }
 
 export { ChainId, sponsorshipEndpointFor } from "./chain.js";
@@ -142,20 +163,20 @@ export type {
   SponsorAndSendResult,
 } from "./sponsor-and-send.js";
 export {
+  getSwigCreateAssociatedTokenIdempotentInstruction,
   getSwigTransferSolInstruction,
+  getSwigTransferTokenInstruction,
+  type SwigCreateAssociatedTokenIdempotentParams,
   type SwigTransferSolParams,
+  type SwigTransferTokenParams,
 } from "./swig-instructions.js";
-export {
-  exportSession,
-  importSession,
-  type ExportedSession,
-  type ImportSessionOptions,
+export type {
+  ExportedSession,
+  ImportSessionOptions,
 } from "./session-persist.js";
-export {
-  attachAccount,
-  type PasskeyAccount,
-  type AttachAccountParams,
-  type AccountSendParams,
-  type AccountSendResult,
-  type SignWith,
+export type {
+  PasskeyAccount,
+  AccountSendParams,
+  AccountSendResult,
+  SignWith,
 } from "./account.js";
