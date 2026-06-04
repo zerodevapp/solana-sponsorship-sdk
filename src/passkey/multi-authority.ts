@@ -22,12 +22,9 @@ export type BuildCreateMultiAuthoritySwigTxParams = {
   authorities: AuthorityKind[];
   walletId: Uint8Array;
   /**
-   * Required when `authorities.length > 1`. Every authority after the first
-   * is added via swig's add-authority instruction, which the root (first)
-   * authority must authorize with a Secp256r1 signature — swig builds that
-   * instruction eagerly and needs the passkey signing fn plus the current
-   * slot (the slot is baked into the signed message). Bundled so the pair
-   * is structurally both-or-neither. Single-authority creation needs neither.
+   * Required when `authorities.length > 1`: the root passkey authorizes each
+   * added authority via a Secp256r1 signature over the current slot, built
+   * eagerly by swig. Bundled so the pair is both-or-neither.
    */
   rootSignature?: {
     signingFn: UpstreamSigningFn;
@@ -56,27 +53,21 @@ export async function buildCreateMultiAuthoritySwigTx(
     );
   }
   if (new Set(params.authorities).size !== params.authorities.length) {
-    // Two identical authority kinds (e.g. ['session','session']) would
-    // produce a swig with two roles of the same kind — `requireSession
-    // PasskeyRoleId` then refuses on `roles.length > 1` and the wallet
-    // is permanently bricked. Fail at build time instead.
+    // Duplicate kinds create two roles of one kind; require*PasskeyRoleId then
+    // refuses (roles.length > 1) and bricks the wallet. Fail at build time.
     throw new Error(
       "buildCreateMultiAuthoritySwigTx: authorities must not contain duplicates",
     );
   }
   if (params.authorities.length > 1 && params.rootSignature === undefined) {
-    // Pre-empt swig's opaque "instruction data options not provided for
-    // Secp256r1 based authority" with an actionable error.
+    // Pre-empt swig's opaque "instruction data options not provided" error.
     throw new Error(
       "buildCreateMultiAuthoritySwigTx: signingFn and currentSlot are required when authorities.length > 1 — the root passkey must authorize each added authority with a Secp256r1 signature",
     );
   }
   if (params.authorities.length > 1 && params.authorities[0] === "session") {
-    // On-chain, swig's add_authority authenticates a session-based acting
-    // role ONLY via an active ed25519 session (authenticate_session), which
-    // cannot exist in the same transaction that creates the swig — the
-    // program rejects it with PermissionDeniedSessionExpired (3014). The
-    // root must be the non-session 'direct' authority.
+    // swig's add_authority authenticates a session root only via an active
+    // session (none exists at creation) → error 3014. Root must be 'direct'.
     throw new Error(
       "buildCreateMultiAuthoritySwigTx: the first (root) authority must be 'direct' when creating multiple authorities — a session-based root cannot authorize add-authority at creation (swig requires an active session)",
     );
