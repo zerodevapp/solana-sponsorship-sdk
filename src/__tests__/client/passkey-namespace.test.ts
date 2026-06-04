@@ -1,5 +1,11 @@
 import { describe, it, expect, beforeEach, afterEach, mock } from "bun:test";
-import { address, type Address, generateKeyPairSigner } from "@solana/kit";
+import {
+  address,
+  type Address,
+  generateKeyPairSigner,
+  SolanaError,
+  SOLANA_ERROR__ACCOUNTS__ACCOUNT_NOT_FOUND,
+} from "@solana/kit";
 
 import { testPasskeyKeypair } from "../passkey/helpers";
 import {
@@ -280,6 +286,27 @@ describe("client.passkey.createAccount", () => {
     expect(h.countCalls("zd_sponsorSolanaTransaction")).toBe(0);
   });
 
+  it("rejects a mis-wired createPasskeySigner (wrong credentialId, same rpId/publicKeyBytes) BEFORE broadcast", async () => {
+    const h = setupHappyPath();
+    // Same rpId + publicKeyBytes, but the factory returns a signer bound to a
+    // DIFFERENT credentialId. Caching it under the requested id would later
+    // drive WebAuthn's allowCredentials with the wrong credential.
+    const client = createZeroDevSponsorClient({
+      projectId: "abc",
+      network: "devnet",
+      createPasskeySigner: (c) => ({
+        ...stubPasskeySigner(c),
+        credentialId: new Uint8Array([9, 9, 9, 9]),
+      }),
+    });
+    await expect(
+      client.passkey.createAccount({
+        credential: makeCredential({ credentialId: new Uint8Array([1, 2, 3]) }),
+      }),
+    ).rejects.toBeInstanceOf(CredentialMismatchError);
+    expect(h.countCalls("zd_sponsorSolanaTransaction")).toBe(0);
+  });
+
   it("rejects non-32-byte walletId at the public boundary (no sponsored tx broadcast)", async () => {
     const h = setupHappyPath();
     const client = makeClient();
@@ -552,6 +579,44 @@ describe("client.passkey.createAccountWithSession", () => {
     setRolesForAttach([{ id: 0, isSessionBased: () => true }]);
     await failed.account.createSession({ durationSlots: 1_000n, confirm: false });
     expect(swigMock.counters.getCreateSessionInstructionsCalls).toBe(1);
+  });
+
+  it("recovers (lazy) when eager attach hits account-not-found during timeout", async () => {
+    setupHappyPath({ statusQueue: [null] });
+    // PDA simply hasn't landed yet — fetchSwig throws Solana account-not-found.
+    swigMock.patchKnobs({
+      fetchSwigError: new SolanaError(
+        SOLANA_ERROR__ACCOUNTS__ACCOUNT_NOT_FOUND,
+        { address: address("So11111111111111111111111111111111111111112") },
+      ),
+    });
+    const client = makeClient();
+    const result = await client.passkey.createAccountWithSession({
+      credential: makeCredential(),
+      sessionDurationSlots: 1_000n,
+      walletConfirmation: { intervalMs: 0, maxAttempts: 1 },
+    });
+
+    const failed = expectSessionFailedResult(result);
+    expect(failed.account.depositAddress).toBeUndefined(); // lazy account
+    expectNoSessionAttempt();
+  });
+
+  it("PROPAGATES a non-'not-visible' attach error during timeout recovery (no masking)", async () => {
+    setupHappyPath({ statusQueue: [null] });
+    // A genuine RPC failure must NOT be silently converted into a usable
+    // lazy account — it has to surface to the caller.
+    swigMock.patchKnobs({ fetchSwigError: new Error("rpc unavailable") });
+    const client = makeClient();
+
+    await expect(
+      client.passkey.createAccountWithSession({
+        credential: makeCredential(),
+        sessionDurationSlots: 1_000n,
+        walletConfirmation: { intervalMs: 0, maxAttempts: 1 },
+      }),
+    ).rejects.toThrow(/rpc unavailable/);
+    expectNoSessionAttempt();
   });
 
   it("returns kind: 'wallet_failed' on wallet confirmation failure (PDA does not exist — preserve walletError, no account)", async () => {

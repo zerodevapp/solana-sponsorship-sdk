@@ -65,17 +65,22 @@ export async function buildCreateMultiAuthoritySwigTx(
       "buildCreateMultiAuthoritySwigTx: signingFn and currentSlot are required when authorities.length > 1 — the root passkey must authorize each added authority with a Secp256r1 signature",
     );
   }
-  if (params.authorities.length > 1 && params.authorities[0] === "session") {
-    // swig's add_authority authenticates a session root only via an active
-    // session (none exists at creation) → error 3014. Root must be 'direct'.
-    throw new Error(
-      "buildCreateMultiAuthoritySwigTx: the first (root) authority must be 'direct' when creating multiple authorities — a session-based root cannot authorize add-authority at creation (swig requires an active session)",
-    );
-  }
 
   const walletAddress = await findSwigPda(params.walletId);
   const actions = Actions.set().all().get();
-  const [first, ...rest] = params.authorities;
+
+  // Canonicalize root selection so the public `authorities` set is
+  // order-insensitive: swig's add_authority authenticates a session-based
+  // root only via an ACTIVE session (none exists at creation → error 3014),
+  // so the root (first) authority must be a non-session 'direct' one. Order
+  // the caller's set here rather than making them encode that builder rule.
+  const ordered =
+    params.authorities.length > 1
+      ? [...params.authorities].sort(
+          (a, b) => (a === "session" ? 1 : 0) - (b === "session" ? 1 : 0),
+        )
+      : params.authorities;
+  const [first, ...rest] = ordered;
 
   const builder = AddMultipleAuthoritiesInstructionBuilder.withCreateSwigInstruction({
     payer: params.sponsor,

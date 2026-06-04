@@ -96,12 +96,18 @@ describe("buildCreateMultiAuthoritySwigTx", () => {
     expect(swigMock.counters.withCreateSwigInstructionCalls).toBe(0);
   });
 
-  it("rejects a session-first multi-authority order (swig cannot session-authenticate at creation)", async () => {
+  it("canonicalizes a session-first order so 'direct' is root (authorities is order-insensitive)", async () => {
     resetMock();
-    await expect(
-      buildCreateMultiAuthoritySwigTx(multiAuthorityArgs(["session", "direct"])),
-    ).rejects.toThrow(/root.*must be 'direct'/);
-    expect(swigMock.counters.withCreateSwigInstructionCalls).toBe(0);
+    const result = await buildCreateMultiAuthoritySwigTx(
+      multiAuthorityArgs(["session", "direct"]),
+    );
+    // Same shape as the ["direct","session"] case: root is the direct
+    // authority (type 5), session is added — array order carries no
+    // caller-facing meaning.
+    expect(swigMock.counters.withCreateSwigInstructionCalls).toBe(1);
+    expect(swigMock.counters.addAuthorityCalls).toBe(1);
+    expect(lastWithCreateArgs?.authorityInfo.type).toBe(5);
+    expect(result.walletAddress).toBeDefined();
   });
 
   it("builds one instruction containing one authority when authorities=['session']", async () => {

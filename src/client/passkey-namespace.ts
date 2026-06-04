@@ -1,4 +1,9 @@
-import { type Address, compileTransaction } from "@solana/kit";
+import {
+  type Address,
+  compileTransaction,
+  isSolanaError,
+  SOLANA_ERROR__ACCOUNTS__ACCOUNT_NOT_FOUND,
+} from "@solana/kit";
 import { fetchSwig } from "@swig-wallet/kit";
 
 import { resolveSignatureConfirmationOptions } from "../passkey/confirmation.js";
@@ -39,6 +44,21 @@ export type Credential = {
   publicKeyBytes: Uint8Array;
   rpId: string;
 };
+
+/**
+ * The two signals that a just-broadcast wallet-create simply has not landed
+ * yet — as opposed to a genuine failure: the swig PDA does not exist (Solana
+ * account-not-found), or it exists but no role matches the credential yet
+ * (`AttachAccountMismatchError`). Anything else (RPC transport failure,
+ * credential mismatch, decode error) is a real error and must not be masked
+ * as a usable account.
+ */
+function isWalletNotYetVisible(error: unknown): boolean {
+  return (
+    error instanceof AttachAccountMismatchError ||
+    isSolanaError(error, SOLANA_ERROR__ACCOUNTS__ACCOUNT_NOT_FOUND)
+  );
+}
 
 export type CreateAccountParams = {
   credential: Credential;
@@ -133,6 +153,9 @@ export function createPasskeyNamespace(
     credential: Credential,
   ): void {
     const key = hexCredentialId(credential.credentialId);
+    if (!bytesEqual(signer.credentialId, credential.credentialId)) {
+      throw new CredentialMismatchError(key, "credentialId");
+    }
     if (signer.rpId !== credential.rpId) {
       throw new CredentialMismatchError(key, "rpId");
     }
@@ -223,11 +246,10 @@ export function createPasskeyNamespace(
   async function createAccount(
     params: CreateAccountParams,
   ): Promise<CreateAccountResult> {
-    // Direct first: swig's add_authority requires a session-based acting
-    // role to authenticate with an ACTIVE session (ed25519 session key),
-    // which cannot exist at creation — so the root must be the non-session
-    // 'direct' authority, and the 'session' authority is the one added.
-    const authorities = params.authorities ?? ["direct", "session"];
+    // Both authorities by default. Order is irrelevant to the caller — the
+    // builder canonicalizes root selection (a session-based authority cannot
+    // be the swig root at creation).
+    const authorities = params.authorities ?? ["session", "direct"];
     const walletId =
       params.walletId ?? crypto.getRandomValues(new Uint8Array(32));
 
@@ -348,7 +370,11 @@ export function createPasskeyNamespace(
         walletAddress: e.walletAddress,
         credential,
       });
-    } catch {
+    } catch (attachError) {
+      // Only "not landed yet" is recoverable; a genuine failure (RPC down,
+      // credential mismatch, decode error) propagates instead of being masked
+      // as a usable account.
+      if (!isWalletNotYetVisible(attachError)) throw attachError;
       // Broadcast but not visible yet. Attach lazily so the PDA read defers
       // to first use; no on-chain role check is lost because this credential
       // is the one the wallet was just created with in this call.

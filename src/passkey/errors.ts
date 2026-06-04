@@ -109,7 +109,7 @@ export class CredentialMismatchError extends Error {
 
   constructor(
     readonly credentialIdHex: string,
-    readonly field: "rpId" | "publicKeyBytes",
+    readonly field: "rpId" | "publicKeyBytes" | "credentialId",
   ) {
     super(
       `credential cache: existing entry for credentialId ${credentialIdHex} has a different ${field}. The cache is keyed by credentialId and refuses to overwrite — pass a distinct credentialId or clear the client before re-attaching.`,
