@@ -1,6 +1,5 @@
 import { describe, it, expect, mock } from "bun:test";
 import { sha256 } from "@noble/hashes/sha2";
-import { getWebAuthnPrefix } from "@swig-wallet/lib";
 
 import { passkeySignerToSigningFn } from "../../passkey/signing-fn";
 import type { PasskeySigner } from "../../passkey/types";
@@ -68,7 +67,14 @@ describe("passkeySignerToSigningFn", () => {
     expect(result.signature).toEqual(sig);
   });
 
-  it("prefix matches upstream getWebAuthnPrefix for the same assertion", async () => {
+  it("builds the WebAuthnRawClientDataJson prefix (auth_type=2, embeds verbatim clientDataJSON)", async () => {
+    // We intentionally do NOT use swig-ts's getWebAuthnPrefix (the WebAuthn=1
+    // template-reconstruct path): it rebuilds clientDataJSON from a fixed
+    // {type,challenge,origin,crossOrigin} template and cannot reproduce extra
+    // fields some authenticators emit (e.g. Chromium's intermittent
+    // "other_keys_can_be_added_here"), causing swig error 3026. The raw path
+    // (kind 2) embeds the verbatim clientDataJSON so the program extracts the
+    // challenge by field name and tolerates extra fields.
     const sign = mock(async () => ({
       signature: new Uint8Array(64),
       authenticatorData: SAMPLE_AUTH_DATA,
@@ -77,7 +83,21 @@ describe("passkeySignerToSigningFn", () => {
     const fn = passkeySignerToSigningFn(fakeSigner(sign));
     const result = await fn(new Uint8Array(32));
 
-    const expectedPrefix = await getWebAuthnPrefix(SAMPLE_CDJ, SAMPLE_AUTH_DATA);
-    expect(result.prefix).toEqual(expectedPrefix);
+    const expected = new Uint8Array(
+      2 + 2 + SAMPLE_AUTH_DATA.length + 2 + SAMPLE_CDJ.length,
+    );
+    const view = new DataView(expected.buffer);
+    let o = 0;
+    view.setUint16(o, 2, true); // R1AuthenticationKind.WebAuthnRawClientDataJson
+    o += 2;
+    view.setUint16(o, SAMPLE_AUTH_DATA.length, true);
+    o += 2;
+    expected.set(SAMPLE_AUTH_DATA, o);
+    o += SAMPLE_AUTH_DATA.length;
+    view.setUint16(o, SAMPLE_CDJ.length, true);
+    o += 2;
+    expected.set(SAMPLE_CDJ, o);
+
+    expect(result.prefix).toEqual(expected);
   });
 });
