@@ -8,6 +8,7 @@ import {
   createSecp256r1AuthorityInfo,
   createSecp256r1SessionAuthorityInfo,
 } from "@swig-wallet/lib";
+import { buildDelegateActions, type DelegatePermissions } from "./permissions.js";
 
 import { buildSponsoredTransactionMessage } from "../transaction-message.js";
 import { MAX_SESSION_SLOTS } from "./constants.js";
@@ -21,6 +22,11 @@ export type BuildCreateMultiAuthoritySwigTxParams = {
   passkeyPublicKeyBytes: Uint8Array;
   authorities: AuthorityKind[];
   walletId: Uint8Array;
+  /**
+   * Guardrails for the delegate (session) authority. The direct (owner)
+   * authority always gets `.all()`. Omit to grant the delegate `.all()` too.
+   */
+  permissions?: DelegatePermissions;
   /**
    * Required when `authorities.length > 1`: the root passkey authorizes each
    * added authority via a Secp256r1 signature over the current slot, built
@@ -42,6 +48,16 @@ function authorityInfoFor(kind: AuthorityKind, pubkey: Uint8Array) {
   return kind === "session"
     ? createSecp256r1SessionAuthorityInfo(pubkey, MAX_SESSION_SLOTS)
     : createSecp256r1AuthorityInfo(pubkey);
+}
+
+function actionsForAuthority(
+  kind: AuthorityKind,
+  permissions: DelegatePermissions | undefined,
+) {
+  if (kind === "session" && permissions) {
+    return buildDelegateActions(permissions);
+  }
+  return Actions.set().all().get();
 }
 
 export async function buildCreateMultiAuthoritySwigTx(
@@ -67,7 +83,6 @@ export async function buildCreateMultiAuthoritySwigTx(
   }
 
   const walletAddress = await findSwigPda(params.walletId);
-  const actions = Actions.set().all().get();
 
   // Canonicalize root selection so the public `authorities` set is
   // order-insensitive: swig's add_authority authenticates a session-based
@@ -82,6 +97,8 @@ export async function buildCreateMultiAuthoritySwigTx(
       : params.authorities;
   const [first, ...rest] = ordered;
 
+  const actions = actionsForAuthority(first, params.permissions);
+
   const builder = AddMultipleAuthoritiesInstructionBuilder.withCreateSwigInstruction({
     payer: params.sponsor,
     swigAddress: walletAddress,
@@ -93,7 +110,7 @@ export async function buildCreateMultiAuthoritySwigTx(
   for (const kind of rest) {
     builder.addAuthority(
       authorityInfoFor(kind, params.passkeyPublicKeyBytes),
-      Actions.set().all().get(),
+      actionsForAuthority(kind, params.permissions),
     );
   }
   const instructions = await builder.getInstructions();
