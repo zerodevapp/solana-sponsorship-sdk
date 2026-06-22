@@ -18,6 +18,7 @@ import {
   buildCreateMultiAuthoritySwigTx,
   type AuthorityKind,
 } from "../passkey/multi-authority.js";
+import type { DelegatePermissions } from "../passkey/permissions.js";
 import {
   browserPasskeySignerAvailable,
   createBrowserPasskeySigner,
@@ -64,6 +65,8 @@ export type CreateAccountParams = {
   credential: Credential;
   authorities?: AuthorityKind[];
   walletId?: Uint8Array;
+  /** Guardrails for the delegate (session) authority; owner stays `.all()`. */
+  permissions?: DelegatePermissions;
   /**
    * Wallet-create confirmation gate. Defaults to confirmed polling before
    * attach reads the new PDA.
@@ -98,6 +101,8 @@ export type CreateAccountWithSessionParams = {
   sessionConfirmation?: SignatureConfirmationOptions | false;
   /** Optional deterministic 32-byte wallet id. */
   walletId?: Uint8Array;
+  /** Guardrails for the delegate (session) authority; owner stays `.all()`. */
+  permissions?: DelegatePermissions;
 };
 
 export type CreateAccountWithSessionResult =
@@ -285,6 +290,7 @@ export function createPasskeyNamespace(
       authorities,
       walletId,
       rootSignature,
+      permissions: params.permissions,
     });
 
     const transaction = compileTransaction(message);
@@ -407,6 +413,7 @@ export function createPasskeyNamespace(
         authorities: params.authorities,
         walletId: params.walletId,
         confirm: walletConfirmation,
+        permissions: params.permissions,
       });
 
       // Step 2: create + confirm session; failures keep the account retryable.
