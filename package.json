@@ -63,9 +63,9 @@
     "@solana/kit": "^2.1.0"
   },
   "dependencies": {
-    "@noble/hashes": "1.8.0",
-    "@solana-program/token": "0.5.0",
-    "@swig-wallet/kit": "1.9.1",
-    "@swig-wallet/lib": "1.9.1"
+    "@noble/hashes": "2.2.0",
+    "@solana-program/token": "0.14.0",
+    "@swig-wallet/kit": "2.1.0",
+    "@swig-wallet/lib": "2.1.0"
   }
 }
