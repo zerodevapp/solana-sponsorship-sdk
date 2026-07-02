@@ -81,6 +81,17 @@ export async function buildCreateMultiAuthoritySwigTx(
       "buildCreateMultiAuthoritySwigTx: signingFn and currentSlot are required when authorities.length > 1 — the root passkey must authorize each added authority with a Secp256r1 signature",
     );
   }
+  if (
+    params.permissions?.kind === "guardrails" &&
+    !params.authorities.includes("direct")
+  ) {
+    // Guardrail actions omit ManageAuthority/.all(), so a lone guarded
+    // session authority would be a funds-holding wallet with no owner or
+    // recovery path — nothing could ever add an authority or escalate.
+    throw new Error(
+      "buildCreateMultiAuthoritySwigTx: guardrail permissions require a 'direct' (owner) authority — a session-only wallet whose sole authority is guarded would have no authority able to add authorities or escalate, permanently bricking the wallet",
+    );
+  }
 
   const walletAddress = await findSwigPda(params.walletId);
 

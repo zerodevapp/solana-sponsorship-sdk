@@ -187,4 +187,15 @@ describe("buildCreateMultiAuthoritySwigTx", () => {
     expect(actionCalls.filter((m) => m === "all").length).toBe(2);
     expect(actionCalls).not.toContain("solRecurringLimit");
   });
+
+  it("rejects guardrail permissions on a session-only wallet (would brick it — no authority left to escalate)", async () => {
+    resetMock();
+    await expect(
+      buildCreateMultiAuthoritySwigTx({
+        ...buildArgs(["session"]),
+        permissions: { kind: "guardrails", solWeeklyLimitLamports: 1n },
+      }),
+    ).rejects.toThrow(/brick|direct|owner/i);
+    expect(swigMock.counters.withCreateSwigInstructionCalls).toBe(0);
+  });
 });
