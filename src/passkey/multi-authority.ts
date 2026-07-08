@@ -50,7 +50,7 @@ function authorityInfoFor(kind: AuthorityKind, pubkey: Uint8Array) {
     : createSecp256r1AuthorityInfo(pubkey);
 }
 
-function actionsForAuthority(
+async function actionsForAuthority(
   kind: AuthorityKind,
   permissions: DelegatePermissions | undefined,
 ) {
@@ -108,7 +108,7 @@ export async function buildCreateMultiAuthoritySwigTx(
       : params.authorities;
   const [first, ...rest] = ordered;
 
-  const actions = actionsForAuthority(first, params.permissions);
+  const actions = await actionsForAuthority(first, params.permissions);
 
   const builder = AddMultipleAuthoritiesInstructionBuilder.withCreateSwigInstruction({
     payer: params.sponsor,
@@ -121,7 +121,7 @@ export async function buildCreateMultiAuthoritySwigTx(
   for (const kind of rest) {
     builder.addAuthority(
       authorityInfoFor(kind, params.passkeyPublicKeyBytes),
-      actionsForAuthority(kind, params.permissions),
+      await actionsForAuthority(kind, params.permissions),
     );
   }
   const instructions = await builder.getInstructions();
