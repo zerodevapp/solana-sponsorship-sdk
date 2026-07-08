@@ -36,6 +36,10 @@ export {
 
 export * as passkey from './passkey/index.js'
 
+// Named root re-export so consumers (e.g. the passkey demo) can import the
+// delegate guardrail shape directly instead of mirroring it.
+export type { DelegatePermissions } from './passkey/permissions.js'
+
 export {
     coseToCompressedP256,
     spkiToCompressedP256,

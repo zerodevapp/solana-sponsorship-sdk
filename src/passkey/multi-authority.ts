@@ -8,6 +8,7 @@ import {
   createSecp256r1AuthorityInfo,
   createSecp256r1SessionAuthorityInfo,
 } from "@swig-wallet/lib";
+import { buildDelegateActions, type DelegatePermissions } from "./permissions.js";
 
 import { buildSponsoredTransactionMessage } from "../transaction-message.js";
 import { MAX_SESSION_SLOTS } from "./constants.js";
@@ -21,6 +22,11 @@ export type BuildCreateMultiAuthoritySwigTxParams = {
   passkeyPublicKeyBytes: Uint8Array;
   authorities: AuthorityKind[];
   walletId: Uint8Array;
+  /**
+   * Guardrails for the delegate (session) authority. The direct (owner)
+   * authority always gets `.all()`. Omit to grant the delegate `.all()` too.
+   */
+  permissions?: DelegatePermissions;
   /**
    * Required when `authorities.length > 1`: the root passkey authorizes each
    * added authority via a Secp256r1 signature over the current slot, built
@@ -44,6 +50,16 @@ function authorityInfoFor(kind: AuthorityKind, pubkey: Uint8Array) {
     : createSecp256r1AuthorityInfo(pubkey);
 }
 
+async function actionsForAuthority(
+  kind: AuthorityKind,
+  permissions: DelegatePermissions | undefined,
+) {
+  if (kind === "session" && permissions) {
+    return buildDelegateActions(permissions);
+  }
+  return Actions.set().all().get();
+}
+
 export async function buildCreateMultiAuthoritySwigTx(
   params: BuildCreateMultiAuthoritySwigTxParams,
 ): Promise<BuildCreateMultiAuthoritySwigTxResult> {
@@ -65,9 +81,19 @@ export async function buildCreateMultiAuthoritySwigTx(
       "buildCreateMultiAuthoritySwigTx: signingFn and currentSlot are required when authorities.length > 1 — the root passkey must authorize each added authority with a Secp256r1 signature",
     );
   }
+  if (
+    params.permissions?.kind === "guardrails" &&
+    !params.authorities.includes("direct")
+  ) {
+    // Guardrail actions omit ManageAuthority/.all(), so a lone guarded
+    // session authority would be a funds-holding wallet with no owner or
+    // recovery path — nothing could ever add an authority or escalate.
+    throw new Error(
+      "buildCreateMultiAuthoritySwigTx: guardrail permissions require a 'direct' (owner) authority — a session-only wallet whose sole authority is guarded would have no authority able to add authorities or escalate, permanently bricking the wallet",
+    );
+  }
 
   const walletAddress = await findSwigPda(params.walletId);
-  const actions = Actions.set().all().get();
 
   // Canonicalize root selection so the public `authorities` set is
   // order-insensitive: swig's add_authority authenticates a session-based
@@ -82,6 +108,8 @@ export async function buildCreateMultiAuthoritySwigTx(
       : params.authorities;
   const [first, ...rest] = ordered;
 
+  const actions = await actionsForAuthority(first, params.permissions);
+
   const builder = AddMultipleAuthoritiesInstructionBuilder.withCreateSwigInstruction({
     payer: params.sponsor,
     swigAddress: walletAddress,
@@ -93,7 +121,7 @@ export async function buildCreateMultiAuthoritySwigTx(
   for (const kind of rest) {
     builder.addAuthority(
       authorityInfoFor(kind, params.passkeyPublicKeyBytes),
-      Actions.set().all().get(),
+      await actionsForAuthority(kind, params.permissions),
     );
   }
   const instructions = await builder.getInstructions();

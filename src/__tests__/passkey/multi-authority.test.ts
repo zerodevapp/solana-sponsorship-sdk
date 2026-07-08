@@ -21,6 +21,21 @@ const swigMock = buildSwigKitMockFactory({
 
 mock.module("@swig-wallet/kit", swigMock.factory);
 
+const actionCalls: string[] = [];
+function makeActionsRecorder() {
+  const r: Record<string, unknown> = {};
+  for (const m of ["all", "solRecurringLimit", "solLimit", "tokenLimit", "programCurated"]) {
+    r[m] = () => { actionCalls.push(m); return r; };
+  }
+  r["get"] = () => ({});
+  return r;
+}
+mock.module("@swig-wallet/lib", () => ({
+  Actions: { set: () => makeActionsRecorder() },
+  createSecp256r1AuthorityInfo: (pk: Uint8Array) => ({ type: 5, pk }),
+  createSecp256r1SessionAuthorityInfo: (pk: Uint8Array) => ({ type: 6, pk }),
+}));
+
 import { buildCreateMultiAuthoritySwigTx } from "../../passkey/multi-authority";
 import { testPasskeyKeypair } from "./helpers";
 
@@ -150,6 +165,37 @@ describe("buildCreateMultiAuthoritySwigTx", () => {
     await expect(
       buildCreateMultiAuthoritySwigTx(buildArgs(["direct", "direct"])),
     ).rejects.toThrow(/must not contain duplicates/);
+    expect(swigMock.counters.withCreateSwigInstructionCalls).toBe(0);
+  });
+
+  it("gives the direct (owner) authority .all() and the session (delegate) authority the guardrail actions", async () => {
+    resetMock();
+    actionCalls.length = 0;
+    await buildCreateMultiAuthoritySwigTx({
+      ...multiAuthorityArgs(["direct", "session"]),
+      permissions: { kind: "guardrails", solWeeklyLimitLamports: 500_000_000n },
+    });
+    // Root (.all()) is built once; the delegate's solRecurringLimit once.
+    expect(actionCalls).toContain("all");
+    expect(actionCalls).toContain("solRecurringLimit");
+  });
+
+  it("defaults both authorities to .all() when no permissions are given", async () => {
+    resetMock();
+    actionCalls.length = 0;
+    await buildCreateMultiAuthoritySwigTx(multiAuthorityArgs(["direct", "session"]));
+    expect(actionCalls.filter((m) => m === "all").length).toBe(2);
+    expect(actionCalls).not.toContain("solRecurringLimit");
+  });
+
+  it("rejects guardrail permissions on a session-only wallet (would brick it — no authority left to escalate)", async () => {
+    resetMock();
+    await expect(
+      buildCreateMultiAuthoritySwigTx({
+        ...buildArgs(["session"]),
+        permissions: { kind: "guardrails", solWeeklyLimitLamports: 1n },
+      }),
+    ).rejects.toThrow(/brick|direct|owner/i);
     expect(swigMock.counters.withCreateSwigInstructionCalls).toBe(0);
   });
 });

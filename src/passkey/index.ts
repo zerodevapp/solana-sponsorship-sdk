@@ -19,6 +19,7 @@ export {
   UnexportableSessionError,
   CredentialMismatchError,
 } from "./errors.js";
+export type { DelegatePermissions } from "./permissions.js";
 export { coseToCompressedP256 } from "./cose.js";
 export { spkiToCompressedP256 } from "./spki.js";
 export { extractCompressedP256, type PublicKeyCredentialLike } from "./extract.js";
