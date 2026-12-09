@@ -16,11 +16,13 @@ export type RpcCall = { method: string; params: unknown };
 export type HarnessKnobs = {
   currentSlot?: number;
   feePayer?: Address | string;
+  feePayers?: Address[];
+  accountInfoOwner?: Address;
   walletSignature?: string;
   sessionSignature?: string;
   blockhash?: string;
   statusQueue?: SignatureStatus[];
-  onSponsorshipRequest?: (counter: number) => Response | null;
+  onSponsorshipRequest?: (counter: number, params: unknown, id: unknown) => Response | null;
   onGetSignatureStatuses?: (counter: number) => Response | null;
   signatureStatusError?: Error;
   sponsorshipShouldFail?: boolean;
@@ -63,6 +65,7 @@ export function installFetchHarness(knobs: HarnessKnobs = {}): HarnessHandle {
   const calls: RpcCall[] = [];
   let sponsorCallCount = 0;
   let statusCallCount = 0;
+  let feePayerCallCount = 0;
 
   const fetchMock = mock(
     async (_url: RequestInfo | URL, init?: RequestInit) => {
@@ -70,11 +73,13 @@ export function installFetchHarness(knobs: HarnessKnobs = {}): HarnessHandle {
       calls.push({ method: body.method, params: body.params });
 
       if (body.method === "zd_getFeePayer") {
-        return jsonRpcResult(body.id, { feePayer });
+        const selected = knobs.feePayers?.[Math.min(feePayerCallCount, knobs.feePayers.length - 1)] ?? feePayer;
+        feePayerCallCount++;
+        return jsonRpcResult(body.id, { feePayer: selected });
       }
       if (body.method === "zd_sponsorSolanaTransaction") {
         sponsorCallCount++;
-        const override = knobs.onSponsorshipRequest?.(sponsorCallCount);
+        const override = knobs.onSponsorshipRequest?.(sponsorCallCount, body.params, body.id);
         if (override) return override;
         if (knobs.sponsorshipShouldFail) {
           return jsonRpcError(
@@ -88,8 +93,6 @@ export function installFetchHarness(knobs: HarnessKnobs = {}): HarnessHandle {
         return jsonRpcResult(body.id, {
           signature,
           feePayer,
-          fee: 5000,
-          message: "encodedWireTx",
         });
       }
       if (body.method === "getLatestBlockhash") {
@@ -100,6 +103,14 @@ export function installFetchHarness(knobs: HarnessKnobs = {}): HarnessHandle {
       }
       if (body.method === "getSlot") {
         return jsonRpcResult(body.id, currentSlot);
+      }
+      if (body.method === "getAccountInfo") {
+        return jsonRpcResult(body.id, {
+          context: { slot: currentSlot },
+          value: knobs.accountInfoOwner
+            ? { data: ["", "base64"], executable: false, lamports: 2039280, owner: knobs.accountInfoOwner, rentEpoch: 0, space: 165 }
+            : null,
+        });
       }
       if (body.method === "getSignatureStatuses") {
         statusCallCount++;

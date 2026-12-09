@@ -29,8 +29,6 @@ export function mockSponsorshipRpc(opts: { feePayer: string }) {
       send: async () => ({
         signature: "1".repeat(64),
         feePayer: opts.feePayer,
-        fee: 5000,
-        message: "" as never,
       }),
     }),
   };

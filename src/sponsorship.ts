@@ -19,8 +19,6 @@ export type SponsorshipRequest = [
 export type SponsorshipResponse = {
   signature: string;
   feePayer: string;
-  fee: number;
-  message: Base64EncodedWireTransaction;
 };
 
 export type GetFeePayerResponse = {

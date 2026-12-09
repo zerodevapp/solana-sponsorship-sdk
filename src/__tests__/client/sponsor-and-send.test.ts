@@ -60,8 +60,6 @@ function setupHappyPath(
           result: {
             signature: TEST_SIGNATURE,
             feePayer: TEST_FEE_PAYER,
-            fee: 5000,
-            message: "encodedWireTx",
           },
         }),
       );
@@ -125,7 +123,7 @@ function makeClient() {
 }
 
 describe("client.sponsorAndSend", () => {
-  it("returns signature/fee/message when given inline signers (confirm: false)", async () => {
+  it("returns the server's signature and fee payer when given inline signers", async () => {
     const { calls } = setupHappyPath();
     const { source, ix } = await makeTransferInstruction();
 
@@ -135,10 +133,7 @@ describe("client.sponsorAndSend", () => {
       confirm: false,
     });
 
-    expect(result.signature).toBe(TEST_SIGNATURE);
-    expect(result.fee).toBe(5000);
-    expect(result.message).toBe("encodedWireTx");
-    expect(result.confirmation).toBeUndefined();
+    expect(result).toEqual({ signature: TEST_SIGNATURE, feePayer: TEST_FEE_PAYER });
 
     const methods = calls.map((c) => c.method);
     expect(methods).toContain("zd_getFeePayer");
@@ -198,8 +193,6 @@ describe("client.sponsorAndSend", () => {
             result: {
               signature: TEST_SIGNATURE,
               feePayer: TEST_FEE_PAYER,
-              fee: 5000,
-              message: "encodedWireTx",
             },
           }),
         );
