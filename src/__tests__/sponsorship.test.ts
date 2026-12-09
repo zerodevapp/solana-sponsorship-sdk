@@ -198,8 +198,6 @@ describe("solana-sponsorship-sdk", () => {
       const mockResponse: SponsorshipResponse = {
         signature: MOCK_SIGNATURE_BASE58,
         feePayer: TEST_FEE_PAYER,
-        fee: 5000,
-        message: "encodedResponse" as any,
       };
 
       const fetchMock = mockFetchForRpc({
@@ -221,12 +219,10 @@ describe("solana-sponsorship-sdk", () => {
       expect(body.params).toEqual(["dGVzdEJhc2U2NA=="]);
     });
 
-    it("returns the full sponsorship response with signature, feePayer, fee, message", async () => {
+    it("returns the server's signature and fee payer", async () => {
       const mockResponse: SponsorshipResponse = {
         signature: MOCK_SIGNATURE_BASE58,
         feePayer: TEST_FEE_PAYER,
-        fee: 5000,
-        message: "base64WireTransaction" as any,
       };
 
       mockFetchForRpc({
@@ -236,10 +232,7 @@ describe("solana-sponsorship-sdk", () => {
       const rpc = createSponsorshipRpc({ endpoint: TEST_ENDPOINT });
       const result = await rpc.requestSponsorship(["tx" as any]).send();
 
-      expect(result.signature).toBe(MOCK_SIGNATURE_BASE58);
-      expect(result.feePayer).toBe(TEST_FEE_PAYER);
-      expect(result.fee).toBe(5000);
-      expect(result.message).toBe("base64WireTransaction");
+      expect(result).toEqual({ signature: MOCK_SIGNATURE_BASE58, feePayer: TEST_FEE_PAYER });
     });
   });
 
@@ -255,8 +248,6 @@ describe("solana-sponsorship-sdk", () => {
         zd_sponsorSolanaTransaction: {
           signature: MOCK_SIGNATURE_BASE58,
           feePayer: feePayerAddress,
-          fee: 5000,
-          message: encodedTx,
         },
       });
 
@@ -271,11 +262,8 @@ describe("solana-sponsorship-sdk", () => {
       const body = JSON.parse(callArgs[1].body as string);
       expect(body.params).toEqual([encodedTx]);
 
-      // Result should be a SponsorshipResponse
       expect(result.signature).toBe(MOCK_SIGNATURE_BASE58);
       expect(result.feePayer).toBe(feePayerAddress);
-      expect(result.fee).toBe(5000);
-      expect(result.message).toBe(encodedTx);
     });
 
     it("does not mutate the original transaction object", async () => {
@@ -286,8 +274,6 @@ describe("solana-sponsorship-sdk", () => {
         zd_sponsorSolanaTransaction: {
           signature: MOCK_SIGNATURE_BASE58,
           feePayer: feePayerAddress,
-          fee: 5000,
-          message: getBase64EncodedWireTransaction(tx),
         },
       });
 

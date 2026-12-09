@@ -6,11 +6,7 @@ import {
   generateKeyPairSigner,
   type IInstruction,
 } from "@solana/kit";
-import {
-  ASSOCIATED_TOKEN_PROGRAM_ADDRESS,
-  findAssociatedTokenPda,
-  TOKEN_PROGRAM_ADDRESS,
-} from "@solana-program/token";
+import { findAssociatedTokenPda, TOKEN_PROGRAM_ADDRESS } from "@solana-program/token";
 import {
   DEFAULT_WALLET_SIGNATURE,
   HARNESS_DEPOSIT_ADDRESS,
@@ -32,9 +28,6 @@ type FakeSwig = {
 let stubSwig: FakeSwig;
 let getSignInstructionsArgs: unknown[];
 let returnedSignInstructions: IInstruction[];
-// Mirror of the inner instructions passed to swig.getSignInstructions; the
-// swig-CPI wrapper is opaque to the wire-format assertions but the inner
-// ixs are exactly what `transferToken` builds, so they're what we inspect.
 let lastForwardedInnerIxs: IInstruction[] = [];
 
 mock.module("@swig-wallet/kit", () => {
@@ -125,10 +118,11 @@ function signerInstruction(signer: Address): IInstruction {
   ]);
 }
 
-function setupHappyPath(opts: { currentSlot?: number } = {}) {
+function setupHappyPath(opts: { currentSlot?: number; accountInfoOwner?: Address | null } = {}) {
   harness = installFetchHarness({
     feePayer: TEST_FEE_PAYER,
     currentSlot: opts.currentSlot ?? 100,
+    accountInfoOwner: opts.accountInfoOwner === undefined ? TOKEN_PROGRAM_ADDRESS : (opts.accountInfoOwner ?? undefined),
   });
   return harness;
 }
@@ -140,8 +134,8 @@ function makeClient() {
   });
 }
 
-async function setupTransferTokenTest() {
-  const h = setupHappyPath();
+async function setupTransferTokenTest(accountInfoOwner: Address | null = TOKEN_PROGRAM_ADDRESS) {
+  const h = setupHappyPath({ accountInfoOwner });
   const session = await makeSession();
   returnedSignInstructions = [signerInstruction(session.signer.address)];
   const account = await attachAccount({
@@ -171,9 +165,9 @@ async function transferWithSession(
   });
 }
 
-function forwardedInnerIxs(): [IInstruction, IInstruction] {
-  expect(lastForwardedInnerIxs).toHaveLength(2);
-  return lastForwardedInnerIxs as [IInstruction, IInstruction];
+function forwardedTransferIx(): IInstruction {
+  expect(lastForwardedInnerIxs).toHaveLength(1);
+  return lastForwardedInnerIxs[0];
 }
 
 function lastRoleId(): number {
@@ -205,15 +199,14 @@ afterEach(() => {
 });
 
 describe("account.transferToken", () => {
-  it("builds [createAssociatedTokenIdempotent, transferChecked] inner ixs and broadcasts through the sponsor", async () => {
+  it("sends only TransferChecked when the destination ATA exists", async () => {
     const { account, session, harness: h } = await setupTransferTokenTest();
 
     const result = await transferWithSession(account, session, {
       amount: 1_000_000n,
     });
 
-    const [createIx, transferIx] = forwardedInnerIxs();
-    expect(createIx.programAddress).toBe(ASSOCIATED_TOKEN_PROGRAM_ADDRESS);
+    const transferIx = forwardedTransferIx();
     expect(transferIx.programAddress).toBe(TOKEN_PROGRAM_ADDRESS);
     expect(h.countCalls("zd_sponsorSolanaTransaction")).toBe(1);
     expect(result.signature).toBe(TEST_SIGNATURE);
@@ -235,7 +228,7 @@ describe("account.transferToken", () => {
       tokenProgram: TOKEN_PROGRAM_ADDRESS,
     });
 
-    const [, transferIx] = forwardedInnerIxs();
+    const transferIx = forwardedTransferIx();
     expect(transferIx.accounts?.[0]?.address).toBe(expectedSourceAta);
     expect(transferIx.accounts?.[0]?.address).not.toBe(account.depositAddress);
     expect(transferIx.accounts?.[1]?.address).toBe(MINT);
@@ -249,44 +242,29 @@ describe("account.transferToken", () => {
 
     await transferWithSession(account, session, { amount: 1_000_000n });
 
-    const [, transferIx] = forwardedInnerIxs();
+    const transferIx = forwardedTransferIx();
     expect(transferIx.data?.length).toBe(10);
     expect(transferIx.data?.[0]).toBe(12);
     expect(transferIx.data?.[9]).toBe(6);
   });
 
-  it("targets the destination ATA in the createAssociatedTokenIdempotent ix", async () => {
-    const { account, session } = await setupTransferTokenTest();
-
-    await transferWithSession(account, session);
-
-    const [expectedDestAta] = await findAssociatedTokenPda({
-      mint: MINT,
-      owner: RECIPIENT,
-      tokenProgram: TOKEN_PROGRAM_ADDRESS,
-    });
-
-    const [createIx] = forwardedInnerIxs();
-    expect(createIx.accounts?.[0]?.address).toBe(TEST_FEE_PAYER);
-    expect(createIx.accounts?.[0]?.role).toBe(AccountRole.WRITABLE_SIGNER);
-    expect(createIx.accounts?.[1]?.address).toBe(expectedDestAta);
-    expect(createIx.accounts?.[2]?.address).toBe(RECIPIENT);
-    expect(createIx.accounts?.[3]?.address).toBe(MINT);
-    expect(createIx.accounts?.[5]?.address).toBe(TOKEN_PROGRAM_ADDRESS);
+  it("rejects a missing recipient ATA before requesting fee sponsorship", async () => {
+    const { account, session } = await setupTransferTokenTest(null);
+    await expect(transferWithSession(account, session)).rejects.toThrow(/destination ATA.*create/i);
+    expect(harness.countCalls("zd_sponsorSolanaTransaction")).toBe(0);
   });
 
   it("honors tokenProgram override (Token-2022) for ATA derivation and TransferChecked program", async () => {
-    const { account, session } = await setupTransferTokenTest();
-
     const tokenProgram2022 = address(
       "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
     );
+    const { account, session } = await setupTransferTokenTest(tokenProgram2022);
 
     await transferWithSession(account, session, {
       tokenProgram: tokenProgram2022,
     });
 
-    const [, transferIx] = forwardedInnerIxs();
+    const transferIx = forwardedTransferIx();
     expect(transferIx.programAddress).toBe(tokenProgram2022);
 
     const [expectedSourceAta] = await findAssociatedTokenPda({

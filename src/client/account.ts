@@ -28,7 +28,6 @@ import {
   importSession as importSessionImpl,
 } from "./session-persist.js";
 import {
-  getSwigCreateAssociatedTokenIdempotentInstruction,
   getSwigTransferSolInstruction,
   getSwigTransferTokenInstruction,
 } from "./swig-instructions.js";
@@ -85,11 +84,6 @@ export interface PasskeyAccount {
     signWith: SignWith;
     confirm?: SignatureConfirmationOptions | false;
   }): Promise<AccountSendResult>;
-  /**
-   * Convenience SPL token transfer. Uses source/destination ATAs and prepends
-   * idempotent destination ATA creation. `decimals` must match the mint.
-   * `tokenProgram` defaults to the legacy Token program.
-   */
   transferToken(params: {
     mint: Address;
     to: Address;
@@ -293,17 +287,19 @@ function buildPasskeyAccount(params: BuildPasskeyAccountParams): PasskeyAccount 
         }),
       ]);
 
+      const destinationAccount = await client.solanaRpc
+        .getAccountInfo(destinationAta, { encoding: "base64" })
+        .send();
+      if (destinationAccount.value?.owner !== tokenProgramAddress) {
+        throw new Error(
+          `destination ATA ${destinationAta} is missing or uninitialized; create it before transferToken`,
+        );
+      }
+
       return sendWithSwig(
         {
           signWith,
           instructions: [
-            getSwigCreateAssociatedTokenIdempotentInstruction({
-              payer: feePayer,
-              ata: destinationAta,
-              owner: to,
-              mint,
-              tokenProgram,
-            }),
             getSwigTransferTokenInstruction({
               source: sourceAta,
               destination: destinationAta,

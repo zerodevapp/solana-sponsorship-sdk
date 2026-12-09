@@ -170,6 +170,11 @@ export function createZeroDevSponsorClient(
 
 export { ChainId, sponsorshipEndpointFor } from "./chain.js";
 export type { Network } from "./chain.js";
+export {
+  buildAssociatedTokenAccountInstructions,
+  type BuildAssociatedTokenAccountInstructionsParams,
+  type AssociatedTokenAccountPreparationResult,
+} from "./associated-token-preparation.js";
 export type {
   SponsorAndSendParams,
   SponsorAndSendResult,

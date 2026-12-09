@@ -38,8 +38,6 @@ function setupHappy() {
           result: {
             signature: TEST_SIGNATURE,
             feePayer: TEST_FEE_PAYER,
-            fee: 5000,
-            message: "encodedWireTx",
           },
         }),
       );
