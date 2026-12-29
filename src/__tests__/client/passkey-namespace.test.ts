@@ -75,6 +75,7 @@ function makeClient() {
   return createZeroDevSponsorClient({
     projectId: "abc",
     network: "devnet",
+    sponsorshipMode: "legacy-broadcast",
     createPasskeySigner: stubPasskeySigner,
   });
 }
@@ -245,6 +246,7 @@ describe("client.passkey.createAccount", () => {
       const client = createZeroDevSponsorClient({
         projectId: "abc",
         network: "devnet",
+        sponsorshipMode: "legacy-broadcast",
       });
       await expect(
         client.passkey.createAccount({ credential: makeCredential() }),
@@ -261,6 +263,7 @@ describe("client.passkey.createAccount", () => {
     const client = createZeroDevSponsorClient({
       projectId: "abc",
       network: "devnet",
+      sponsorshipMode: "legacy-broadcast",
     });
     const { account } = await client.passkey.createAccount({
       credential: makeCredential({ credentialId: new Uint8Array([3]) }),
@@ -275,6 +278,7 @@ describe("client.passkey.createAccount", () => {
     const client = createZeroDevSponsorClient({
       projectId: "abc",
       network: "devnet",
+      sponsorshipMode: "legacy-broadcast",
       createPasskeySigner: (c) => ({
         ...stubPasskeySigner(c),
         publicKeyBytes: testPasskeyKeypair(99).publicKey,
@@ -294,6 +298,7 @@ describe("client.passkey.createAccount", () => {
     const client = createZeroDevSponsorClient({
       projectId: "abc",
       network: "devnet",
+      sponsorshipMode: "legacy-broadcast",
       createPasskeySigner: (c) => ({
         ...stubPasskeySigner(c),
         credentialId: new Uint8Array([9, 9, 9, 9]),

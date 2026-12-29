@@ -29,7 +29,7 @@ import type {
   SignatureConfirmationOptions,
   UpstreamSigningFn,
 } from "../passkey/types.js";
-import { sponsorTransaction } from "../sponsorship.js";
+import { requireLegacySponsorship, sponsorTransaction } from "../sponsorship.js";
 
 import {
   attachAccount,
@@ -246,6 +246,7 @@ export function createPasskeyNamespace(
   async function createAccount(
     params: CreateAccountParams,
   ): Promise<CreateAccountResult> {
+    requireLegacySponsorship(client.sponsorshipMode, "client.passkey.createAccount");
     // Both authorities by default. Order is irrelevant to the caller — the
     // builder canonicalizes root selection (a session-based authority cannot
     // be the swig root at creation).

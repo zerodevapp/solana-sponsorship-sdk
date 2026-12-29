@@ -5,7 +5,11 @@ import {
   type SolanaRpcApi,
 } from "@solana/kit";
 
-import { createSponsorshipRpc, type SponsorshipRpc } from "../sponsorship.js";
+import {
+  createSponsorshipRpc,
+  type SponsorshipMode,
+  type SponsorshipRpc,
+} from "../sponsorship.js";
 import {
   resolveSignatureConfirmationOptions,
   waitForSignatureConfirmation,
@@ -34,6 +38,8 @@ import {
   type SponsorAndSendParams,
   type SponsorAndSendResult,
 } from "./sponsor-and-send.js";
+import type { GetNativeSwap } from "../funding/native-swap.js";
+import { transferToken as transferTokenImpl, type TransferTokenParams } from "./transfer-token.js";
 
 const DEFAULT_FEE_PAYER_TTL_MS = 5 * 60_000;
 
@@ -45,6 +51,8 @@ export type ZeroDevSponsorClientCacheConfig = {
 export type ZeroDevSponsorClientConfig = {
   projectId: string;
   solanaRpcUrl?: string;
+  sponsorshipMode?: SponsorshipMode;
+  getNativeSwap?: GetNativeSwap;
   /**
    * Sponsor RPC override. String is used as-is; function receives the resolved
    * `projectId` and `chainId` once during client construction.
@@ -70,12 +78,14 @@ export interface ZeroDevSponsorClient {
   readonly projectId: string;
   readonly chainId: ChainId;
   readonly sponsorshipRpc: SponsorshipRpc;
+  readonly sponsorshipMode: SponsorshipMode;
   readonly solanaRpc: Rpc<SolanaRpcApi>;
   confirm(
     signature: string,
-    options?: SignatureConfirmationOptions,
+    options?: SignatureConfirmationOptions & { lastValidBlockHeight?: bigint },
   ): Promise<SignatureConfirmationResult>;
   sponsorAndSend(params: SponsorAndSendParams): Promise<SponsorAndSendResult>;
+  transferToken(params: TransferTokenParams): Promise<SponsorAndSendResult>;
   /** Returns the sponsor fee payer, cached while fresh. */
   getFeePayer(): Promise<Address>;
   /** Clears the cached fee payer. */
@@ -89,6 +99,7 @@ export interface ZeroDevSponsorClient {
 export function createZeroDevSponsorClient(
   config: ZeroDevSponsorClientConfig,
 ): ZeroDevSponsorClient {
+  const sponsorshipMode = config.sponsorshipMode ?? "legacy-broadcast";
   const chainId =
     config.chainId !== undefined
       ? config.chainId
@@ -100,8 +111,9 @@ export function createZeroDevSponsorClient(
         sponsorshipEndpointFor({
           projectId: config.projectId,
           chainId,
+          mode: sponsorshipMode,
         }));
-  const sponsorshipRpc = createSponsorshipRpc({ endpoint });
+  const sponsorshipRpc = createSponsorshipRpc({ endpoint, mode: sponsorshipMode });
 
   const network = config.network ?? networkForChainId(chainId);
   const solanaRpcUrl =
@@ -139,17 +151,28 @@ export function createZeroDevSponsorClient(
     projectId: config.projectId,
     chainId,
     sponsorshipRpc,
+    sponsorshipMode,
     solanaRpc,
     confirm(signature, options) {
       return waitForSignatureConfirmation(
         solanaRpc,
         signature,
         resolveSignatureConfirmationOptions(options),
+        options?.lastValidBlockHeight,
       );
     },
     sponsorAndSend(params) {
       return sponsorAndSendImpl(
-        { sponsorshipRpc, solanaRpc, getFeePayer },
+        { sponsorshipRpc, sponsorshipMode, solanaRpc, getFeePayer },
+        params,
+      );
+    },
+    transferToken(params) {
+      if (sponsorshipMode !== "sign-only") {
+        throw new Error("User-funded token transfers require a fee-only sponsor");
+      }
+      return transferTokenImpl(
+        { solanaRpc, getFeePayer, sponsorAndSend: baseClient.sponsorAndSend, getNativeSwap: config.getNativeSwap },
         params,
       );
     },

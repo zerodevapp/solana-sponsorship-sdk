@@ -1,27 +1,30 @@
 import {
-  createRpc,
-  createRpcMessage,
-  type RpcApi,
-  type RpcTransport,
-  type RpcPlan,
-  type Base64EncodedWireTransaction,
   address,
+  createRpcMessage,
   getBase64EncodedWireTransaction,
-  Transaction,
-  Address,
+  type Address,
+  type Base64EncodedWireTransaction,
+  type Transaction,
 } from "@solana/kit";
 
-// Sponsorship types
-export type SponsorshipRequest = [
-  message: Base64EncodedWireTransaction
-];
+export type SponsorshipRequest = [message: Base64EncodedWireTransaction];
 
 export type SponsorshipResponse = {
   signature: string;
   feePayer: string;
-  fee: number;
-  message: Base64EncodedWireTransaction;
+  signedTransaction: Base64EncodedWireTransaction;
+  feeLamports: number;
 };
+
+export type LegacySponsorshipResponse = {
+  signature: string;
+  feePayer: string;
+  fee?: number;
+  message?: Base64EncodedWireTransaction;
+};
+
+export type SponsorshipMode = "sign-only" | "legacy-broadcast";
+const SPONSOR_UPSTREAM_UNAVAILABLE = -32007;
 
 export type GetFeePayerResponse = {
   feePayer: Address;
@@ -52,10 +55,16 @@ export class SponsorshipError extends Error {
   }
 }
 
+export class SponsorshipUnavailable extends Error {
+  constructor(readonly cause: unknown) {
+    super("The fee-only signer response is unavailable");
+    this.name = "SponsorshipUnavailable";
+  }
+}
+
 function unwrapRpcResponse<T>(response: RpcResponse<T>): T {
   if (response.error) {
-    // Handle both JSON-RPC error objects and plain string errors (e.g. from gateway)
-    const rpcError: RpcError = typeof response.error === 'string'
+    const rpcError: RpcError = typeof response.error === "string"
       ? { code: -1, message: response.error }
       : response.error;
     throw new SponsorshipError(rpcError);
@@ -63,107 +72,112 @@ function unwrapRpcResponse<T>(response: RpcResponse<T>): T {
   return response.result as T;
 }
 
-// Sponsorship API
-export interface SponsorshipApi {
-  requestSponsorship(request: SponsorshipRequest): SponsorshipResponse;
+type SponsorshipRpcResult = SponsorshipResponse | LegacySponsorshipResponse;
+
+export interface SponsorshipApi<TResult extends SponsorshipRpcResult = SponsorshipResponse> {
+  requestSponsorship(request: SponsorshipRequest): TResult;
   getFeePayer(): Address;
 }
 
+type RequestOptions = { abortSignal?: AbortSignal };
+
 export interface SponsorshipRpcRequest<TResponse> {
-  send(options?: { abortSignal?: AbortSignal }): Promise<TResponse>;
+  send(options?: RequestOptions): Promise<TResponse>;
 }
 
-export interface SponsorshipRpc {
-  requestSponsorship(request: SponsorshipRequest): SponsorshipRpcRequest<SponsorshipResponse>;
+export interface SponsorshipRpc<TResult extends SponsorshipRpcResult = SponsorshipRpcResult> {
+  requestSponsorship(request: SponsorshipRequest): SponsorshipRpcRequest<TResult>;
   getFeePayer(): SponsorshipRpcRequest<Address>;
 }
 
-// RPC API implementation
-const sponsorshipRpcApi = new Proxy({} as RpcApi<SponsorshipApi>, {
-  get(
-    target,
-    p,
-    receiver
-  ):
-    | ((request: SponsorshipRequest) => RpcPlan<SponsorshipResponse>)
-    | (() => RpcPlan<Address>) {
-    const methodName = p.toString();
-    if (methodName === "requestSponsorship") {
-      return (request) => ({
-        execute: async ({
-          signal, transport,
-        }: {
-          signal?: AbortSignal;
-          transport: RpcTransport;
-        }) => {
-          const response = (await transport({
-            payload: createRpcMessage({
-              methodName: "zd_sponsorSolanaTransaction",
-              params: request,
-            }),
-            signal,
-          })) as RpcResponse<SponsorshipResponse>;
-          return unwrapRpcResponse(response);
-        },
-      });
-    }
-    if (methodName === "getFeePayer") {
-      return () => ({
-        execute: async ({
-          signal,
-          transport,
-        }: {
-          signal?: AbortSignal;
-          transport: RpcTransport;
-        }) => {
-          const response = (await transport({
-            payload: createRpcMessage({
-              methodName: "zd_getFeePayer",
-              params: [],
-            }),
-            signal,
-          })) as RpcResponse<GetFeePayerResponse>;
-          return address(unwrapRpcResponse(response).feePayer);
-        },
-      });
-    }
-    return Reflect.get(target, p, receiver);
-  },
-}) as RpcApi<SponsorshipApi>;
-
-// Configuration
 export interface SponsorshipConfig {
   endpoint: string;
+  mode?: SponsorshipMode;
 }
 
-// Custom transport that reads JSON-RPC error bodies on non-200 responses.
-// @solana/kit's default transport throws on non-200 before reading the body,
-// which loses the JSON-RPC error details (simulation logs, error codes, etc.).
-function createSponsorshipTransport(url: string): RpcTransport {
-  return async <TResponse>({ payload, signal }: Parameters<RpcTransport>[0]): Promise<TResponse> => {
-    const response = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-      signal,
-    });
-    return await response.json() as TResponse;
+function validateSponsorshipResponse(
+  result: SponsorshipRpcResult,
+  mode: SponsorshipMode,
+): SponsorshipRpcResult {
+  const hasIdentity = result && typeof result === "object" &&
+    typeof result.signature === "string" && result.signature.length > 0 &&
+    typeof result.feePayer === "string" && result.feePayer.length > 0;
+
+  if (hasIdentity && mode === "sign-only" &&
+    "signedTransaction" in result && !("message" in result) && !("fee" in result) &&
+    typeof result.signedTransaction === "string" && result.signedTransaction.length > 0 &&
+    Number.isSafeInteger(result.feeLamports) && result.feeLamports >= 0) {
+    return result;
+  }
+
+  if (hasIdentity && mode === "legacy-broadcast" &&
+    !("signedTransaction" in result) && !("feeLamports" in result) &&
+    (result.message === undefined || (typeof result.message === "string" && result.message.length > 0)) &&
+    (result.fee === undefined || (Number.isSafeInteger(result.fee) && result.fee >= 0))) {
+    return result;
+  }
+
+  throw new Error(`Invalid sponsorship response for ${mode} deployment`);
+}
+
+export function createSponsorshipRpc(
+  config: SponsorshipConfig & { mode: "sign-only" },
+): SponsorshipRpc<SponsorshipResponse>;
+export function createSponsorshipRpc(
+  config: SponsorshipConfig & { mode?: "legacy-broadcast" },
+): SponsorshipRpc<LegacySponsorshipResponse>;
+export function createSponsorshipRpc(config: SponsorshipConfig): SponsorshipRpc;
+export function createSponsorshipRpc({
+  endpoint,
+  mode = "legacy-broadcast",
+}: SponsorshipConfig): SponsorshipRpc {
+  const request = async <T>(
+    methodName: string,
+    params: SponsorshipRequest | [],
+    options?: RequestOptions,
+  ): Promise<T> => {
+    try {
+      const response = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(createRpcMessage({ methodName, params })),
+        signal: options?.abortSignal,
+      });
+      return unwrapRpcResponse(await response.json() as RpcResponse<T>);
+    } catch (error) {
+      if (mode === "sign-only" &&
+        (!(error instanceof SponsorshipError) || error.code === SPONSOR_UPSTREAM_UNAVAILABLE)) {
+        throw new SponsorshipUnavailable(error);
+      }
+      throw error;
+    }
+  };
+
+  return {
+    requestSponsorship: (params) => ({
+      send: async (options) => validateSponsorshipResponse(
+        await request("zd_sponsorSolanaTransaction", params, options),
+        mode,
+      ),
+    }),
+    getFeePayer: () => ({
+      send: async (options) => address(
+        (await request<GetFeePayerResponse>("zd_getFeePayer", [], options)).feePayer,
+      ),
+    }),
   };
 }
 
-// RPC client creation
-export function createSponsorshipRpc(config: SponsorshipConfig): SponsorshipRpc {
-  return createRpc({
-    api: sponsorshipRpcApi,
-    transport: createSponsorshipTransport(config.endpoint),
-  });
+export async function sponsorTransaction<TResult extends SponsorshipRpcResult>(
+  rpc: SponsorshipRpc<TResult>,
+  transaction: Transaction,
+): Promise<TResult> {
+  const encodedTransaction = getBase64EncodedWireTransaction(transaction);
+  return rpc.requestSponsorship([encodedTransaction]).send();
 }
 
-// Main sponsorship function
-export async function sponsorTransaction(
-  rpc: SponsorshipRpc,
-  message: Transaction
-): Promise<SponsorshipResponse> {
-  const encodedMessage = getBase64EncodedWireTransaction(message);
-  return rpc.requestSponsorship([encodedMessage]).send();
+export function requireLegacySponsorship(mode: SponsorshipMode, operation: string): void {
+  if (mode !== "legacy-broadcast") {
+    throw new Error(`${operation} requires a legacy-broadcast sponsorship deployment`);
+  }
 }

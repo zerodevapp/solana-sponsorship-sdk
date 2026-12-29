@@ -31,13 +31,13 @@ async function main() {
     destination: to.address,
     amount: lamports(0n),
   });
-  const { signature, confirmation } = await client.sponsorAndSend({
+  const { signature, submission, confirmation } = await client.sponsorAndSend({
     instructions: [transferIx],
     signers: [from],
   });
 
   console.log(
-    `Sponsored & ${confirmation?.kind ?? "broadcast"}: ` +
+    `${confirmation?.kind ?? submission}: ` +
       `https://explorer.solana.com/tx/${signature}?cluster=devnet`,
   );
 }
@@ -80,8 +80,7 @@ See [`examples/sponsorship-with-privy.ts`](./examples/sponsorship-with-privy.ts)
 Dynamic's Solana signer operates on `@solana/web3.js` transactions. Keep that
 interop at the `externalSign` boundary: let this SDK build and sponsor the
 `@solana/kit` transaction, then deserialize the wire bytes for Dynamic to sign.
-Use `signTransaction` here, not `signAndSendTransaction`, because ZeroDev
-broadcasts the sponsored transaction.
+Use `signTransaction` so the SDK can verify the sponsored wire and broadcast it.
 
 ```typescript
 import { isSolanaWallet } from "@dynamic-labs/solana";
@@ -131,6 +130,8 @@ The SDK ships a complete browser-passkey flow on top of a sponsored [swig wallet
 - **Session keys** — short-lived Ed25519 delegates that skip WebAuthn prompts for high-frequency UX.
 - **Sponsored every step.**
 
+Use `sponsorshipMode: "legacy-broadcast"` for the Swig flows below on a legacy deployment.
+
 All snippets below run in a browser. For Node / CI use, see [Testing without a browser](#testing-without-a-browser).
 
 ### Concepts
@@ -171,6 +172,7 @@ import { createZeroDevSponsorClient } from "@zerodev/solana-sponsorship-sdk";
 const client = createZeroDevSponsorClient({
   projectId: PROJECT_ID,
   network: "devnet", // or "mainnet"
+  sponsorshipMode: "legacy-broadcast",
 });
 
 // One account per credential. Default authorities cover both signing paths.
@@ -293,11 +295,23 @@ The full canonical flow — register → account → session key → session-sig
 #### `createSponsorshipRpc(config: SponsorshipConfig)`
 
 Creates a sponsorship RPC client for interacting with the sponsorship server.
+The default mode, `"legacy-broadcast"`, uses the existing provider endpoint that submits transactions. Set `mode: "sign-only"` for a fee-only signer endpoint.
 
 #### `sponsorTransaction(rpc, message)`
 
-Sponsors a transaction and returns a `SponsorshipResponse`.
-`response.signature` is the broadcast transaction signature, and `response.message` is the sponsored base64 wire transaction returned by the server.
+In sign-only mode, this returns `{ signature, feePayer, signedTransaction, feeLamports }` after the sponsor signs. Use `client.sponsorAndSend` to verify the exact signed wire, send it with preflight, and check its confirmation.
+
+Set `sponsorshipMode: "sign-only"` to use the allowlisted `/fee-only` endpoint. A supplied `sponsorshipRpcUrl` specifies the full endpoint.
+
+If the Solana RPC reply is ambiguous, `sponsorAndSend` returns `submission: "unknown"` with the verified signature, signed wire, and last valid block height. Check the same signature with `client.confirm(signature, { lastValidBlockHeight })`. Any message rebuilt with a fresh blockhash requires a new wallet approval.
+
+A fee-only signer response that cannot be retrieved raises `SponsorshipUnavailable` before the SDK broadcasts. When a known wire can no longer be submitted but RPC history cannot resolve prior inclusion, confirmation remains unknown and marks `blockhashExpired`.
+
+#### User-funded SPL token transfer
+
+For an allowlisted fee-only project, use `client.transferToken({wallet, to, mint, amount, approve})` to transfer legacy SPL tokens from the wallet's ATA. `amount` uses raw units. The callback receives the exact wire and a preview of the original transfer, expected setup deposit, sponsored fee, and resulting SOL balance. A funded wallet pays recipient ATA rent and the sponsor pays the network fee.
+
+For the qualified USDC zero-SOL path, configure `getNativeSwap` on the client and pass an explicit payment offer with `source`, `mint`, and `rawAmount`. The callback may obtain Jupiter's route from the application's backend. The SDK binds the route to the captured Whirlpool deployment, lookup positions, and signed input/output bounds. Unsupported quotes fail before approval. Initial executable verification fetches roughly 17 MB of base64 data from the configured finalized RPC.
 
 #### `getFeePayer()`
 

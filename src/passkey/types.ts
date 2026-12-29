@@ -46,6 +46,7 @@ export type SignatureConfirmationSettings = {
 export type SignatureConfirmationResult =
   | { kind: "confirmed" }
   | { kind: "failed"; message: string }
+  | { kind: "unknown"; message: string; blockhashExpired?: true }
   | { kind: "timeout"; message: string };
 
 export type CompileWithSponsorParams = {

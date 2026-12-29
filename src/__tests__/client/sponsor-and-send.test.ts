@@ -2,6 +2,11 @@ import { describe, it, expect, beforeEach, afterEach, mock } from "bun:test";
 import {
   AccountRole,
   generateKeyPairSigner,
+  getBase64Encoder,
+  getBase64EncodedWireTransaction,
+  getSignatureFromTransaction,
+  getTransactionDecoder,
+  partiallySignTransaction,
   type IInstruction,
   lamports,
 } from "@solana/kit";
@@ -14,6 +19,7 @@ import { createZeroDevSponsorClient } from "../../client";
 
 const TEST_BLOCKHASH = "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi";
 const TEST_SIGNATURE = "1".repeat(64);
+
 // Fee payer must NOT be a program address (the transfer ix invokes system
 // program). Generated fresh per-suite to avoid that collision.
 let TEST_FEE_PAYER: string;
@@ -121,6 +127,7 @@ function makeClient() {
   return createZeroDevSponsorClient({
     projectId: "abc",
     network: "devnet",
+    sponsorshipMode: "legacy-broadcast",
   });
 }
 
@@ -324,5 +331,223 @@ describe("client.sponsorAndSend", () => {
 
     expect(externalCalled).toBe(1);
     expect(result.signature).toBe(TEST_SIGNATURE);
+  });
+});
+
+async function installSignOnlyHarness(options: {
+  signingLost?: boolean;
+  sendLost?: boolean;
+  wrongSignature?: boolean;
+  invalidSponsorProof?: boolean;
+  preflightErr?: unknown;
+  status?: { confirmationStatus: string; err: unknown } | null;
+  historyLost?: boolean;
+  height?: number;
+  statusSlot?: number;
+} = {}) {
+  const payer = await generateKeyPairSigner();
+  const calls: (SponsoredCall & { url: string })[] = [];
+  const state = { signedTransaction: "", signature: "" };
+  globalThis.fetch = mock(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const { method, id, params } = JSON.parse(init?.body as string);
+    calls.push({ method, params, url: input.toString() });
+    const respond = (result: unknown) =>
+      Response.json({ jsonrpc: "2.0", id, result });
+    switch (method) {
+      case "zd_getFeePayer":
+        return respond({ feePayer: payer.address });
+      case "getLatestBlockhash":
+        return respond({ context: { slot: 85 }, value: {
+          blockhash: TEST_BLOCKHASH, lastValidBlockHeight: 100,
+        } });
+      case "zd_sponsorSolanaTransaction": {
+        if (options.signingLost) throw new Error("signing reply lost");
+        const approved = getTransactionDecoder().decode(
+          getBase64Encoder().encode(params[0]),
+        );
+        const signable = options.invalidSponsorProof
+          ? { ...approved, messageBytes: Uint8Array.from(approved.messageBytes) as typeof approved.messageBytes }
+          : approved;
+        if (options.invalidSponsorProof) {
+          const contents = signable.messageBytes as Uint8Array;
+          contents[contents.length - 1] ^= 1;
+        }
+        const signed = {
+          ...await partiallySignTransaction([payer.keyPair], signable),
+          messageBytes: approved.messageBytes,
+        };
+        state.signature = getSignatureFromTransaction(signed);
+        state.signedTransaction = getBase64EncodedWireTransaction(signed);
+        return respond({
+          signature: options.wrongSignature ? TEST_SIGNATURE : state.signature,
+          feePayer: payer.address,
+          signedTransaction: state.signedTransaction,
+          feeLamports: 10_000,
+        });
+      }
+      case "sendTransaction":
+        if (options.sendLost) throw new Error("broadcast reply lost");
+        if (options.preflightErr) {
+          return Response.json({
+            jsonrpc: "2.0", id,
+            error: { code: -32002, message: "preflight failed", data: { err: options.preflightErr } },
+          });
+        }
+        return respond(state.signature);
+      case "getSignatureStatuses":
+        if (options.historyLost) throw new Error("status unavailable");
+        return respond({ context: { slot: options.statusSlot ?? 120 }, value: [options.status ?? null] });
+      case "getEpochInfo":
+        return respond({ absoluteSlot: 110, blockHeight: options.height ?? 90 });
+      default:
+        throw new Error(`Unexpected RPC method ${method}`);
+    }
+  }) as typeof fetch;
+  const client = createZeroDevSponsorClient({
+    projectId: "abc", network: "devnet", solanaRpcUrl: "http://127.0.0.1:8899", sponsorshipMode: "sign-only",
+  });
+  return { calls, client, state };
+}
+
+describe("fee-only sponsorship", () => {
+  it("preflights and broadcasts the exact returned wire on the configured cluster", async () => {
+    const { calls, client, state } = await installSignOnlyHarness();
+    const { source, ix } = await makeTransferInstruction();
+    const externalSign = mock(async (wire: Uint8Array) => {
+      const tx = getTransactionDecoder().decode(wire);
+      const approved = await partiallySignTransaction([source.keyPair], tx);
+      return Uint8Array.from(getBase64Encoder().encode(getBase64EncodedWireTransaction(approved)));
+    });
+    const result = await client.sponsorAndSend({ instructions: [ix], externalSign, confirm: false });
+
+    expect(externalSign).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({
+      submission: "submitted",
+      signature: state.signature,
+      signedTransaction: state.signedTransaction,
+      feeLamports: 10_000,
+      lastValidBlockHeight: 100n,
+    });
+    expect(calls.find(({ method }) => method === "zd_sponsorSolanaTransaction")?.url).toEndWith("/fee-only");
+    expect(calls.filter(({ method }) => method === "sendTransaction")).toEqual([{
+      method: "sendTransaction", url: "http://127.0.0.1:8899",
+      params: [state.signedTransaction, {
+        encoding: "base64", skipPreflight: false, preflightCommitment: "confirmed",
+        maxRetries: 0, minContextSlot: 85,
+      }],
+    }]);
+  });
+
+  it("rejects in-place edits to approved message bytes before sponsorship", async () => {
+    const { calls, client } = await installSignOnlyHarness();
+    const { source, ix } = await makeTransferInstruction();
+
+    await expect(client.sponsorAndSend({
+      instructions: [ix], signers: [source], confirm: false,
+      externalSign: async (wire) => {
+        wire[wire.length - 1] ^= 1;
+        return wire;
+      },
+    })).rejects.toThrow(/message bytes/);
+    expect(calls.some(({ method }) => method === "zd_sponsorSolanaTransaction")).toBe(false);
+  });
+
+  it("leaves existing wallet signatures unchanged", async () => {
+    const { calls, client } = await installSignOnlyHarness();
+    const { source, ix } = await makeTransferInstruction();
+
+    await expect(client.sponsorAndSend({
+      instructions: [ix], signers: [source], confirm: false,
+      externalSign: async (wire) => {
+        wire[1 + 64] ^= 1;
+        return wire;
+      },
+    })).rejects.toThrow(/existing signature/);
+    expect(calls.some(({ method }) => method === "zd_sponsorSolanaTransaction")).toBe(false);
+  });
+
+  it("never broadcasts when the signing response is lost", async () => {
+    const { calls, client } = await installSignOnlyHarness({ signingLost: true });
+    const { source, ix } = await makeTransferInstruction();
+
+    await expect(client.sponsorAndSend({
+      instructions: [ix], signers: [source], confirm: false,
+    })).rejects.toThrow("The fee-only signer response is unavailable");
+    expect(calls.filter(({ method }) => method === "zd_sponsorSolanaTransaction")).toHaveLength(1);
+    expect(calls.some(({ method }) => method === "sendTransaction")).toBe(false);
+  });
+
+  it.each([
+    [{ status: { confirmationStatus: "confirmed", err: null } }, "confirmed"],
+    [{ height: 101 }, "unknown"],
+    [{ height: 100 }, "unknown"],
+    [{ height: 101, historyLost: true }, "unknown"],
+    [{ height: 101, statusSlot: 105 }, "unknown"],
+    [{ height: 101, status: { confirmationStatus: "processed", err: null } }, "unknown"],
+  ] as const)("preserves identity after an ambiguous broadcast with %j", async (options, kind) => {
+    const { calls, client, state } = await installSignOnlyHarness({
+      ...options,
+      sendLost: true,
+    });
+    const { source, ix } = await makeTransferInstruction();
+
+    const result = await client.sponsorAndSend({
+      instructions: [ix], signers: [source], confirm: { maxAttempts: 1 },
+    });
+
+    expect(result).toMatchObject({
+      submission: "unknown",
+      signature: state.signature,
+      signedTransaction: state.signedTransaction,
+      lastValidBlockHeight: 100n,
+      confirmation: { kind },
+    });
+    expect(calls.filter(({ method }) => method === "sendTransaction")).toHaveLength(1);
+    expect(calls.find(({ method }) => method === "getSignatureStatuses")?.params[0]).toEqual([state.signature]);
+    if ("height" in options && options.height > 100 && !("historyLost" in options)) {
+      expect(result.confirmation).toMatchObject({ blockhashExpired: true });
+      expect(calls.slice(-3).map(({ method }) => method)).toEqual([
+        "getSignatureStatuses", "getEpochInfo", "getSignatureStatuses",
+      ]);
+    }
+  });
+
+  it.each([{ wrongSignature: true }, { invalidSponsorProof: true }])(
+    "refuses to broadcast after invalid sponsorship %j",
+    async (options) => {
+      const { calls, client } = await installSignOnlyHarness(options);
+      const { source, ix } = await makeTransferInstruction();
+
+      await expect(client.sponsorAndSend({
+        instructions: [ix], signers: [source], confirm: false,
+      })).rejects.toThrow(/invalid sponsor signature/);
+      expect(calls.some(({ method }) => method === "sendTransaction")).toBe(false);
+    },
+  );
+
+  it.each([
+    [{ InstructionError: [0, "InvalidArgument"] }, "rejected"],
+    ["AlreadyProcessed", "unknown"],
+  ])("distinguishes a rejected preflight from possible prior inclusion", async (preflightErr, submission) => {
+    const { calls, client, state } = await installSignOnlyHarness({ preflightErr });
+    const { source, ix } = await makeTransferInstruction();
+
+    const result = await client.sponsorAndSend({
+      instructions: [ix], signers: [source], confirm: false,
+    });
+    expect(result).toMatchObject({ submission, signature: state.signature, signedTransaction: state.signedTransaction });
+    expect(calls.filter(({ method }) => method === "sendTransaction")).toHaveLength(1);
+  });
+
+  it("rejects an oversized compiled packet before external approval", async () => {
+    const { calls, client } = await installSignOnlyHarness();
+    const { ix } = await makeTransferInstruction();
+    const externalSign = mock(async (wire: Uint8Array) => wire);
+
+    await expect(client.sponsorAndSend({
+      instructions: [{ ...ix, data: new Uint8Array(1_232) }], externalSign, confirm: false,
+    })).rejects.toThrow(/1232-byte/);
+    expect(externalSign).not.toHaveBeenCalled();
+    expect(calls.some(({ method }) => method === "zd_sponsorSolanaTransaction")).toBe(false);
   });
 });

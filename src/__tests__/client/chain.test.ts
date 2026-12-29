@@ -40,6 +40,11 @@ describe("sponsorshipEndpointFor", () => {
     ).toBe("https://rpc.zerodev.app/api/v3/svm/abc/chain/9034109930");
   });
 
+  it("opts a funded project into the separate fee-only route", () => {
+    expect(sponsorshipEndpointFor({ projectId: "abc", network: "mainnet", mode: "sign-only" }))
+      .toBe("https://rpc.zerodev.app/api/v3/svm/abc/chain/9034109930/fee-only");
+  });
+
   it("rejects an empty projectId", () => {
     expect(() =>
       sponsorshipEndpointFor({ projectId: "", network: "devnet" })

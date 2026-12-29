@@ -4,6 +4,7 @@ import {
   blockhash,
   compileTransaction,
   generateKeyPairSigner,
+  getCompiledTransactionMessageDecoder,
   lamports,
 } from "@solana/kit";
 import { getTransferSolInstruction } from "@solana-program/system";
@@ -41,5 +42,53 @@ describe("buildSponsoredTransactionMessage", () => {
 
     const compiled = compileTransaction(message);
     expect(compiled.messageBytes[0]).toBe(0x80);
+  });
+
+  it("compiles a resolved lookup and encodes its account index", async () => {
+    const [source, destination, sponsor, table] = await Promise.all(
+      Array.from({ length: 4 }, () => generateKeyPairSigner()),
+    );
+    const message = buildSponsoredTransactionMessage({
+      feePayer: sponsor.address,
+      latestBlockhash: {
+        blockhash: "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi",
+        lastValidBlockHeight: 100n,
+      },
+      instructions: [getTransferSolInstruction({
+        source, destination: destination.address, amount: lamports(1_000n),
+      })],
+      addressLookupTables: { [table.address]: [source.address, destination.address] },
+    });
+
+    const { messageBytes } = compileTransaction(message);
+    const compiled = getCompiledTransactionMessageDecoder().decode(messageBytes);
+    expect(compiled.staticAccounts).toContain(source.address);
+    expect(compiled.staticAccounts).not.toContain(destination.address);
+    expect(compiled).toMatchObject({
+      addressTableLookups: [
+        { lookupTableAddress: table.address, writableIndices: [1], readableIndices: [] },
+      ],
+    });
+  });
+
+  it("builds a legacy message when explicitly requested", async () => {
+    const [source, destination, sponsor] = await Promise.all(
+      Array.from({ length: 3 }, () => generateKeyPairSigner()),
+    );
+    const message = buildSponsoredTransactionMessage({
+      feePayer: sponsor.address,
+      latestBlockhash: {
+        blockhash: "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi",
+        lastValidBlockHeight: 100n,
+      },
+      instructions: [getTransferSolInstruction({
+        source, destination: destination.address, amount: lamports(1_000n),
+      })],
+      version: "legacy",
+    });
+
+    const compiled = compileTransaction(message);
+    expect(message.version).toBe("legacy");
+    expect(compiled.messageBytes[0]).toBe(2);
   });
 });
