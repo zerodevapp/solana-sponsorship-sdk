@@ -42,6 +42,7 @@ function makeClient() {
   return createZeroDevSponsorClient({
     projectId: "abc",
     network: "devnet",
+    sponsorshipMode: "legacy-broadcast",
   });
 }
 

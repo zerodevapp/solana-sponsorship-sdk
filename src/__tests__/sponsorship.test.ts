@@ -3,6 +3,7 @@ import {
   createSponsorshipRpc,
   sponsorTransaction,
   SponsorshipError,
+  SponsorshipUnavailable,
   type SponsorshipResponse,
 } from "../sponsorship";
 import {
@@ -130,20 +131,20 @@ describe("solana-sponsorship-sdk", () => {
   // =========================================================================
   describe("createSponsorshipRpc", () => {
     it("returns an RPC client with getFeePayer and requestSponsorship methods", () => {
-      const rpc = createSponsorshipRpc({ endpoint: TEST_ENDPOINT });
+      const rpc = createSponsorshipRpc({ endpoint: TEST_ENDPOINT, mode: "sign-only" });
       expect(rpc).toBeDefined();
       expect(typeof rpc.getFeePayer).toBe("function");
       expect(typeof rpc.requestSponsorship).toBe("function");
     });
 
     it("getFeePayer returns a pending request with send()", () => {
-      const rpc = createSponsorshipRpc({ endpoint: TEST_ENDPOINT });
+      const rpc = createSponsorshipRpc({ endpoint: TEST_ENDPOINT, mode: "sign-only" });
       const pending = rpc.getFeePayer();
       expect(typeof pending.send).toBe("function");
     });
 
     it("requestSponsorship returns a pending request with send()", () => {
-      const rpc = createSponsorshipRpc({ endpoint: TEST_ENDPOINT });
+      const rpc = createSponsorshipRpc({ endpoint: TEST_ENDPOINT, mode: "sign-only" });
       const pending = rpc.requestSponsorship([
         "dGVzdA==" as any, // "test" in base64
       ]);
@@ -160,7 +161,7 @@ describe("solana-sponsorship-sdk", () => {
         zd_getFeePayer: { feePayer: TEST_FEE_PAYER },
       });
 
-      const rpc = createSponsorshipRpc({ endpoint: TEST_ENDPOINT });
+      const rpc = createSponsorshipRpc({ endpoint: TEST_ENDPOINT, mode: "sign-only" });
       const result = await rpc.getFeePayer().send();
 
       // Should return the fee payer address
@@ -198,15 +199,15 @@ describe("solana-sponsorship-sdk", () => {
       const mockResponse: SponsorshipResponse = {
         signature: MOCK_SIGNATURE_BASE58,
         feePayer: TEST_FEE_PAYER,
-        fee: 5000,
-        message: "encodedResponse" as any,
+        feeLamports: 5000,
+        signedTransaction: "encodedResponse" as any,
       };
 
       const fetchMock = mockFetchForRpc({
         zd_sponsorSolanaTransaction: mockResponse,
       });
 
-      const rpc = createSponsorshipRpc({ endpoint: TEST_ENDPOINT });
+      const rpc = createSponsorshipRpc({ endpoint: TEST_ENDPOINT, mode: "sign-only" });
       const result = await rpc
         .requestSponsorship(["dGVzdEJhc2U2NA==" as any])
         .send();
@@ -221,26 +222,68 @@ describe("solana-sponsorship-sdk", () => {
       expect(body.params).toEqual(["dGVzdEJhc2U2NA=="]);
     });
 
-    it("returns the full sponsorship response with signature, feePayer, fee, message", async () => {
+    it("returns the full sponsorship response with signature, feePayer, feeLamports, signedTransaction", async () => {
       const mockResponse: SponsorshipResponse = {
         signature: MOCK_SIGNATURE_BASE58,
         feePayer: TEST_FEE_PAYER,
-        fee: 5000,
-        message: "base64WireTransaction" as any,
+        feeLamports: 5000,
+        signedTransaction: "base64WireTransaction" as any,
       };
 
       mockFetchForRpc({
         zd_sponsorSolanaTransaction: mockResponse,
       });
 
-      const rpc = createSponsorshipRpc({ endpoint: TEST_ENDPOINT });
+      const rpc = createSponsorshipRpc({ endpoint: TEST_ENDPOINT, mode: "sign-only" });
       const result = await rpc.requestSponsorship(["tx" as any]).send();
 
       expect(result.signature).toBe(MOCK_SIGNATURE_BASE58);
       expect(result.feePayer).toBe(TEST_FEE_PAYER);
-      expect(result.fee).toBe(5000);
-      expect(result.message).toBe("base64WireTransaction");
+      expect(result.feeLamports).toBe(5000);
+      expect(result.signedTransaction).toBe("base64WireTransaction");
     });
+
+    it("rejects a response from the other deployment mode", async () => {
+      const signed = {
+        signature: MOCK_SIGNATURE_BASE58,
+        feePayer: TEST_FEE_PAYER,
+        feeLamports: 5000,
+        signedTransaction: "base64WireTransaction",
+      };
+      mockFetchForRpc({ zd_sponsorSolanaTransaction: signed });
+      const legacy = createSponsorshipRpc({ endpoint: TEST_ENDPOINT, mode: "legacy-broadcast" });
+      await expect(legacy.requestSponsorship(["tx" as any]).send()).rejects.toThrow(/legacy-broadcast deployment/);
+
+      const old = {
+        signature: MOCK_SIGNATURE_BASE58,
+        feePayer: TEST_FEE_PAYER,
+        fee: 5000,
+        message: "base64WireTransaction",
+      };
+      mockFetchForRpc({ zd_sponsorSolanaTransaction: old });
+      const rpc = createSponsorshipRpc({ endpoint: TEST_ENDPOINT, mode: "sign-only" });
+      await expect(rpc.requestSponsorship(["tx" as any]).send()).rejects.toThrow(/sign-only deployment/);
+    });
+
+    it("accepts the deployed legacy response with just the signature and payer", async () => {
+      const result = { signature: MOCK_SIGNATURE_BASE58, feePayer: TEST_FEE_PAYER };
+      mockFetchForRpc({ zd_sponsorSolanaTransaction: result });
+      const rpc = createSponsorshipRpc({ endpoint: TEST_ENDPOINT });
+      const { tx } = await createTestTransaction();
+      expect(await sponsorTransaction(rpc, tx)).toEqual(result);
+    });
+
+    it.each([[-32007, SponsorshipUnavailable], [-32003, SponsorshipError]] as const)(
+      "distinguishes fee-only upstream loss from policy refusal (%s)",
+      async (code, errorType) => {
+        globalThis.fetch = mock(async () => new Response(JSON.stringify({
+          jsonrpc: "2.0", id: "1", error: { code, message: "fee-only request failed" },
+        }))) as typeof fetch;
+        const rpc = createSponsorshipRpc({ endpoint: TEST_ENDPOINT, mode: "sign-only" });
+        const { tx } = await createTestTransaction();
+        await expect(sponsorTransaction(rpc, tx)).rejects.toBeInstanceOf(errorType);
+      },
+    );
   });
 
   // =========================================================================
@@ -255,12 +298,12 @@ describe("solana-sponsorship-sdk", () => {
         zd_sponsorSolanaTransaction: {
           signature: MOCK_SIGNATURE_BASE58,
           feePayer: feePayerAddress,
-          fee: 5000,
-          message: encodedTx,
+          feeLamports: 5000,
+          signedTransaction: encodedTx,
         },
       });
 
-      const rpc = createSponsorshipRpc({ endpoint: TEST_ENDPOINT });
+      const rpc = createSponsorshipRpc({ endpoint: TEST_ENDPOINT, mode: "sign-only" });
       const result = await sponsorTransaction(rpc, tx);
 
       // Should have called the server
@@ -274,8 +317,8 @@ describe("solana-sponsorship-sdk", () => {
       // Result should be a SponsorshipResponse
       expect(result.signature).toBe(MOCK_SIGNATURE_BASE58);
       expect(result.feePayer).toBe(feePayerAddress);
-      expect(result.fee).toBe(5000);
-      expect(result.message).toBe(encodedTx);
+      expect(result.feeLamports).toBe(5000);
+      expect(result.signedTransaction).toBe(encodedTx);
     });
 
     it("does not mutate the original transaction object", async () => {
@@ -286,12 +329,12 @@ describe("solana-sponsorship-sdk", () => {
         zd_sponsorSolanaTransaction: {
           signature: MOCK_SIGNATURE_BASE58,
           feePayer: feePayerAddress,
-          fee: 5000,
-          message: getBase64EncodedWireTransaction(tx),
+          feeLamports: 5000,
+          signedTransaction: getBase64EncodedWireTransaction(tx),
         },
       });
 
-      const rpc = createSponsorshipRpc({ endpoint: TEST_ENDPOINT });
+      const rpc = createSponsorshipRpc({ endpoint: TEST_ENDPOINT, mode: "sign-only" });
       await sponsorTransaction(rpc, tx);
 
       // Original should be unchanged
@@ -314,7 +357,7 @@ describe("solana-sponsorship-sdk", () => {
         );
       }) as typeof fetch;
 
-      const rpc = createSponsorshipRpc({ endpoint: TEST_ENDPOINT });
+      const rpc = createSponsorshipRpc({ endpoint: TEST_ENDPOINT, mode: "sign-only" });
 
       try {
         await rpc.getFeePayer().send();
@@ -340,7 +383,7 @@ describe("solana-sponsorship-sdk", () => {
         );
       }) as typeof fetch;
 
-      const rpc = createSponsorshipRpc({ endpoint: TEST_ENDPOINT });
+      const rpc = createSponsorshipRpc({ endpoint: TEST_ENDPOINT, mode: "sign-only" });
 
       try {
         await sponsorTransaction(rpc, tx);
@@ -357,7 +400,7 @@ describe("solana-sponsorship-sdk", () => {
         throw new Error("Network error");
       }) as typeof fetch;
 
-      const rpc = createSponsorshipRpc({ endpoint: TEST_ENDPOINT });
+      const rpc = createSponsorshipRpc({ endpoint: TEST_ENDPOINT, mode: "sign-only" });
 
       await expect(rpc.getFeePayer().send()).rejects.toThrow();
     });
@@ -367,7 +410,7 @@ describe("solana-sponsorship-sdk", () => {
         return new Response("Internal Server Error", { status: 500 });
       }) as typeof fetch;
 
-      const rpc = createSponsorshipRpc({ endpoint: TEST_ENDPOINT });
+      const rpc = createSponsorshipRpc({ endpoint: TEST_ENDPOINT, mode: "sign-only" });
 
       await expect(rpc.getFeePayer().send()).rejects.toThrow();
     });

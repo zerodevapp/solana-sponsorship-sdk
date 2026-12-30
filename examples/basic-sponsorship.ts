@@ -27,6 +27,7 @@ async function main() {
   const client = createZeroDevSponsorClient({
     projectId,
     network: "devnet",
+    sponsorshipMode: "sign-only",
   });
 
   console.log("From address:", from.address);
@@ -39,13 +40,13 @@ async function main() {
   });
 
   try {
-    const { signature, confirmation } = await client.sponsorAndSend({
+    const { signature, submission, confirmation } = await client.sponsorAndSend({
       instructions: [transferInstruction],
       signers: [from],
     });
 
-    console.log("Transaction sponsored and broadcast by server!");
-    console.log("Confirmation:", confirmation?.kind ?? "broadcast");
+    console.log("Submission:", submission);
+    console.log("Confirmation:", confirmation?.kind ?? "pending");
     console.log(
       "Transaction hash:",
       `https://explorer.solana.com/tx/${signature}?cluster=devnet`,

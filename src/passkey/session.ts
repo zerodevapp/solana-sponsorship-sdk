@@ -5,7 +5,7 @@ import {
 import { fetchSwig, getCreateSessionInstructions } from "@swig-wallet/kit";
 
 import type { ZeroDevSponsorClient } from "../client/index.js";
-import { sponsorTransaction } from "../sponsorship.js";
+import { requireLegacySponsorship, sponsorTransaction } from "../sponsorship.js";
 import { compileWithSponsor } from "./compile.js";
 import { resolveSignatureConfirmationOptions } from "./confirmation.js";
 import { MAX_SESSION_SLOTS } from "./constants.js";
@@ -31,7 +31,7 @@ export type CreateSessionInternalParams = {
   durationSlots: bigint;
   client: Pick<
     ZeroDevSponsorClient,
-    "sponsorshipRpc" | "solanaRpc" | "getFeePayer" | "confirm"
+    "sponsorshipRpc" | "sponsorshipMode" | "solanaRpc" | "getFeePayer" | "confirm"
   >;
   /**
    * Confirmation gate for the session-create broadcast. Defaults to
@@ -47,6 +47,7 @@ export type CreateSessionInternalParams = {
 export async function createSessionInternal(
   params: CreateSessionInternalParams,
 ): Promise<{ session: SessionKey; signature: string }> {
+  requireLegacySponsorship(params.client.sponsorshipMode, "account.createSession");
   if (params.durationSlots <= 0n) {
     throw new Error(
       `durationSlots must be > 0 (got ${params.durationSlots}) — a session with zero or negative duration would be expired on creation`,

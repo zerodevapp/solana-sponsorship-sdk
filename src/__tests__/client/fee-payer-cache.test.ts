@@ -99,6 +99,7 @@ describe("client fee payer caching", () => {
     const client = createZeroDevSponsorClient({
       projectId: "abc",
       network: "devnet",
+      sponsorshipMode: "legacy-broadcast",
     });
 
     const a = await makeTransferIx();
@@ -123,6 +124,7 @@ describe("client fee payer caching", () => {
     const client = createZeroDevSponsorClient({
       projectId: "abc",
       network: "devnet",
+      sponsorshipMode: "legacy-broadcast",
     });
 
     const a = await makeTransferIx();
@@ -149,6 +151,7 @@ describe("client fee payer caching", () => {
     const client = createZeroDevSponsorClient({
       projectId: "abc",
       network: "devnet",
+      sponsorshipMode: "legacy-broadcast",
       cache: { feePayerTtlMs: 5 },
     });
 
@@ -177,6 +180,7 @@ describe("client fee payer caching", () => {
     const client = createZeroDevSponsorClient({
       projectId: "abc",
       network: "devnet",
+      sponsorshipMode: "legacy-broadcast",
       cache: { feePayerTtlMs: 0 },
     });
 

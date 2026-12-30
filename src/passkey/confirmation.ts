@@ -35,30 +35,57 @@ export async function waitForSignatureConfirmation(
   rpc: Rpc<SolanaRpcApi>,
   rawSignature: string,
   options: SignatureConfirmationSettings,
+  lastValidBlockHeight?: bigint,
 ): Promise<SignatureConfirmationResult> {
   const { commitment, maxAttempts, intervalMs, searchTransactionHistory } =
     options;
 
-  for (let attempt = 0; attempt < maxAttempts; attempt++) {
-    const { value } = await rpc
-      .getSignatureStatuses(
-        [rawSignature as Signature],
-        { searchTransactionHistory },
-      )
-      .send();
+  const signatureStatus = async (searchHistory: boolean) => {
+    const { value } = await rpc.getSignatureStatuses(
+      [rawSignature as Signature], { searchTransactionHistory: searchHistory },
+    ).send();
     const status = value[0];
-
-    if (status?.err) {
+    if (status === undefined) {
+      throw new Error("Solana RPC returned no signature status entry");
+    }
+    return status;
+  };
+  const confirmation = (
+    status: Awaited<ReturnType<typeof signatureStatus>>,
+  ): SignatureConfirmationResult | undefined => {
+    const reachedCommitment = status?.confirmationStatus &&
+      commitmentComparator(status.confirmationStatus, commitment) >= 0;
+    if (status?.err && (lastValidBlockHeight === undefined || reachedCommitment)) {
       return {
         kind: "failed",
-        message: `wallet creation transaction failed: ${formatRpcValue(status.err)}`,
+        message: `transaction failed: ${formatRpcValue(status.err)}`,
       };
     }
-    if (
-      status?.confirmationStatus &&
-      commitmentComparator(status.confirmationStatus, commitment) >= 0
-    ) {
+    if (reachedCommitment) {
       return { kind: "confirmed" };
+    }
+    return undefined;
+  };
+
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    try {
+      const status = await signatureStatus(searchTransactionHistory);
+      const result = confirmation(status);
+      if (result) return result;
+
+      if (lastValidBlockHeight !== undefined) {
+        const { blockHeight } = await rpc.getEpochInfo({ commitment: "finalized" }).send();
+        if (blockHeight > lastValidBlockHeight) {
+          const history = await signatureStatus(true).catch(() => null);
+          return confirmation(history) ?? {
+            kind: "unknown",
+            blockhashExpired: true,
+            message: `transaction ${rawSignature} can no longer be submitted and prior inclusion is unconfirmed`,
+          };
+        }
+      }
+    } catch (error) {
+      if (lastValidBlockHeight === undefined) throw error;
     }
 
     if (attempt < maxAttempts - 1) {
@@ -67,8 +94,8 @@ export async function waitForSignatureConfirmation(
   }
 
   return {
-    kind: "timeout",
-    message: `wallet creation transaction ${rawSignature} was not ${commitment} after ${maxAttempts} status checks`,
+    kind: lastValidBlockHeight === undefined ? "timeout" : "unknown",
+    message: `transaction ${rawSignature} was not ${commitment} after ${maxAttempts} status checks`,
   };
 }
 

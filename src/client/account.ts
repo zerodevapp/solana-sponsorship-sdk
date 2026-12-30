@@ -12,6 +12,7 @@ import {
 } from "@solana-program/token";
 
 import { createSessionInternal } from "../passkey/session.js";
+import { requireLegacySponsorship } from "../sponsorship.js";
 import type {
   PasskeySigner,
   PasskeyWallet,
@@ -191,6 +192,9 @@ function buildPasskeyAccount(params: BuildPasskeyAccountParams): PasskeyAccount 
     currentSwig: Swig,
     feePayer: Address,
   ): Promise<AccountSendResult> => {
+    if ("kind" in signWith && signWith.kind === "passkey") {
+      requireLegacySponsorship(client.sponsorshipMode, "account.send with a direct passkey");
+    }
     // Resolve optional passkey signer before the signing layer.
     const resolvedSignWith: ResolvedSignWith =
       typeof signWith === "object" &&

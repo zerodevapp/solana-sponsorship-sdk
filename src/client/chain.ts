@@ -1,3 +1,5 @@
+import type { SponsorshipMode } from "../sponsorship.js";
+
 export const ChainId = {
   SolanaMainnet: 9034109930,
   SolanaDevnet: 9034109931,
@@ -42,9 +44,10 @@ export function defaultSolanaRpcUrlForNetwork(
   return NETWORKS[network].defaultSolanaRpcUrl;
 }
 
-export type SponsorshipEndpointParams =
+export type SponsorshipEndpointParams = { mode?: SponsorshipMode } & (
   | { projectId: string; chainId: ChainId; network?: never }
-  | { projectId: string; network: Network; chainId?: never };
+  | { projectId: string; network: Network; chainId?: never }
+);
 
 export function sponsorshipEndpointFor(
   params: SponsorshipEndpointParams,
@@ -56,5 +59,6 @@ export function sponsorshipEndpointFor(
     params.chainId !== undefined
       ? params.chainId
       : chainIdForNetwork(params.network);
-  return `https://rpc.zerodev.app/api/v3/svm/${params.projectId}/chain/${chainId}`;
+  const cohort = params.mode === "sign-only" ? "/fee-only" : "";
+  return `https://rpc.zerodev.app/api/v3/svm/${params.projectId}/chain/${chainId}${cohort}`;
 }
